@@ -503,4 +503,51 @@ with tempfile.TemporaryDirectory() as tmp:
     check("long recording through the tool: opened in the page (/load, to disk), long; back to --replay's own file after",
           up.get("ok") and up.get("long") and info2.get("long") and back.get("ok") and info3.get("long"), (up, info2.get("long"), info3.get("long")))
 
+# ---- other devices: --bind with a token (127.0.0.2 stands in for a LAN address)
+print("=== web view for other devices ===")
+import socket as _so, urllib.request as _ur, urllib.error as _ue, time as _tm    # noqa: E402
+_s = _so.socket(); _s.bind(("127.0.0.1", 0)); _port = _s.getsockname()[1]; _s.close()
+_env = dict(os.environ, PYTHONPATH=ROOT) if not os.environ.get("SCOPE_INSTALLED") else dict(os.environ)
+_tool = subprocess.Popen([sys.executable, "-m", "ghazni_scope", "--exec", "sleep 30", "--bind", "127.0.0.2",
+                          "--port", str(_port), "--token", "k3y", "--quiet"], env=_env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+
+
+class _NoRedirect(_ur.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def _get(path, cookie=None):
+    req = _ur.Request(f"http://127.0.0.2:{_port}{path}", headers={"Cookie": cookie} if cookie else {})
+    try:
+        r = _ur.build_opener(_NoRedirect).open(req, timeout=10)
+        return r.status, r.headers, r.read()
+    except _ue.HTTPError as e:
+        return e.code, e.headers, e.read()
+
+
+try:
+    for _ in range(100):
+        try:
+            _so.create_connection(("127.0.0.2", _port), timeout=1).close()
+            break
+        except OSError:
+            _tm.sleep(0.1)
+    no = _get("/"), _get("/snapshot"), _get("/?token=wrong")
+    yes = _get("/?token=k3y")
+    cookie = (yes[1].get("Set-Cookie") or "").split(";")[0]
+    page, snap, bad = _get("/", cookie), _get("/snapshot", cookie), _get("/snapshot", "gzscope=nope")
+finally:
+    _tool.kill()
+    _out = _tool.communicate()[1]
+check("other devices: nothing without the token (page, data, a wrong token: 403)",
+      [x[0] for x in no] == [403, 403, 403] and bad[0] == 403, [x[0] for x in no] + [bad[0]])
+check("other devices: the token in the address once -> a cookie, sent to the plain address; then all works",
+      yes[0] == 303 and yes[1].get("Location") == "/" and cookie == "gzscope=k3y"
+      and page[0] == 200 and b"Ghazni Scope" in page[2] and snap[0] == 200 and b'"tasks"' in snap[2],
+      (yes[0], yes[1].get("Location"), cookie, page[0], snap[0]))
+check("other devices: the tool prints the address with its token",
+      f"http://127.0.0.2:{_port}/?token=k3y" in _out, _out[-300:])
+
 sys.exit(1 if fails else 0)

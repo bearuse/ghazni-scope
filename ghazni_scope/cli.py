@@ -28,7 +28,7 @@ udp <this host as the target sees it> <port>') into the shell when it sees
 the prompt, and 'trace stream off' when it exits. The FreeRTOS recorder
 streams from the start.
 """
-import argparse, collections, json, os, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, zlib
+import argparse, collections, hmac, json, os, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, zlib, secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
@@ -315,6 +315,21 @@ def reader(link, model, args, state):
 # Live deltas overlap the previous one by 1 ms (an item can arrive a little
 # out of order, e.g. from another CPU), so the browser would get the items of
 # that 1 ms twice. Each delta drops what the previous message already carried.
+def lan_addresses(bind):
+    """the addresses other devices reach this computer at (for the printed link)"""
+    if bind not in ("0.0.0.0", "::", ""):
+        return [bind]
+    out = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))     # no packet is sent: only picks the outgoing interface
+        out.append(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    return out or [socket.gethostname()]
+
+
 class _GzipStream:
     """A gzip stream written message by message: each flush ends a deflate block,
     so the browser can decode what came so far."""
@@ -355,6 +370,31 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    token = None                        # --bind other than this computer: the page's key
+
+    def _allowed(self):
+        """Without a token (this computer only) everything is allowed. With one, a
+        browser shows it once in the address (?token=…), gets it as a cookie and is
+        sent to the plain address; every other request must carry the cookie."""
+        if not Handler.token:
+            return True
+        url = urllib.parse.urlsplit(self.path)
+        given = urllib.parse.parse_qs(url.query).get("token", [""])[0]
+        if given and hmac.compare_digest(given, Handler.token):
+            self.send_response(303)
+            self.send_header("Location", url.path or "/")
+            self.send_header("Set-Cookie", f"gzscope={Handler.token}; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "gzscope" and hmac.compare_digest(v, Handler.token):
+                return True
+        self._send(403, "text/plain; charset=utf-8",
+                   "Ghazni Scope: open the address with ?token=... that the tool printed\n".encode())
+        return False
+
     def _send(self, code, ctype, body):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -364,6 +404,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if not self._allowed():
+            return
         if self.path in ("/", "/index.html"):
             with open(os.path.join(HERE, "web", "index.html"), "rb") as f:
                 self._send(200, "text/html; charset=utf-8", f.read())
@@ -461,6 +503,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "text/plain", b"not found")
 
     def do_POST(self):
+        if not self._allowed():
+            return
         if self.path == "/cmd":
             n = int(self.headers.get("Content-Length", 0))
             cmd = self.rfile.read(n).decode(errors="replace").strip()
@@ -697,6 +741,11 @@ def main():
     ap.add_argument("--record")
     ap.add_argument("--perfetto")
     ap.add_argument("--port", type=int, default=8800, help="web view port")
+    ap.add_argument("--bind", default="127.0.0.1", metavar="ADDR",
+                    help="where the web view listens: 127.0.0.1 (this computer, the default), "
+                         "0.0.0.0 (also other devices: a phone, another PC; needs the token it prints)")
+    ap.add_argument("--token", help="the key other devices need (--bind other than 127.0.0.1); "
+                    "default: a new random one each run")
     ap.add_argument("--check", type=float, help="collect this many seconds, print a summary, exit")
     ap.add_argument("--send", action="append", default=[],
                     help="shell command to type once streaming (with --check), may repeat")
@@ -828,8 +877,17 @@ def run(a, model, qemu):
                 if Handler.model is Handler.live:
                     Handler.set_rec(rec, Handler.replay_window)
         threading.Thread(target=index, args=(a.replay,), daemon=True).start()
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"ghazni scope: open http://localhost:{a.port}", file=sys.stderr, flush=True)
+    local = a.bind in ("127.0.0.1", "localhost", "::1")
+    if not local:
+        Handler.token = a.token or secrets.token_urlsafe(16)
+    srv = ThreadingHTTPServer((a.bind, a.port), Handler)
+    if local:
+        print(f"ghazni scope: open http://localhost:{a.port}", file=sys.stderr, flush=True)
+    else:
+        for host in lan_addresses(a.bind):
+            print(f"ghazni scope: open http://{host}:{a.port}/?token={Handler.token}", file=sys.stderr, flush=True)
+        print("ghazni scope: anyone with this address sees the target and can type to it; "
+              "share it like a password", file=sys.stderr, flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
