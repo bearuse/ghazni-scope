@@ -448,6 +448,44 @@ def summary(model):
     return s
 
 
+def fail_on_results(conds, s, streamed):
+    """--fail-on: one result per condition, from the --check summary."""
+    by_text = {t["text"]: t for t in s.get("triggers", [])}
+    out = []
+    for c in conds:
+        c = " ".join(c.split())
+        if not streamed:
+            out.append({"condition": c, "passed": False, "detail": "no stream"})
+        elif c == "lost":
+            n, gaps = s["counters"]["lost"], s["counters"]["gaps"]
+            out.append({"condition": c, "passed": not n and not gaps,
+                        "detail": f"{n} events lost, {gaps} gaps" if n or gaps else "nothing lost"})
+        else:
+            tr = by_text.get(c)
+            n = tr["hits"] if tr else 0
+            first = tr.get("first") if tr else None
+            detail = f"{n} hits" + (f", first at {first[0]:.6f} s: {first[1]}" if first else "")
+            out.append({"condition": c, "passed": n == 0, "detail": detail})
+    return out
+
+
+def write_junit(path, results, s):
+    """JUnit XML: one test case per --fail-on condition (CI systems show these)."""
+    from xml.sax.saxutils import escape, quoteattr
+    fails = sum(not r["passed"] for r in results)
+    secs = s.get("now", 0)
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             f'<testsuite name="ghazni-scope" tests="{len(results)}" failures="{fails}" time="{secs:.3f}">']
+    for r in results:
+        lines.append(f'  <testcase classname="ghazni-scope" name={quoteattr(r["condition"])}>')
+        if not r["passed"]:
+            lines.append(f'    <failure message={quoteattr(r["detail"])}>{escape(r["detail"])}</failure>')
+        lines.append("  </testcase>")
+    lines.append("</testsuite>")
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -487,7 +525,14 @@ def main():
     ap.add_argument("--trigger", action="append", default=[],
                     help="condition to watch, may repeat: 'resp pong >5ms', 'isr timer >500us', "
                          "'user 7 >1000', 'state 1 BRAKE', 'fault' (hits: web view, --check summary)")
+    ap.add_argument("--fail-on", action="append", default=[], metavar="COND",
+                    help="with --check: exit with 3 if this happens (a trigger condition, or 'lost' for "
+                         "lost events), may repeat. For CI: 'resp high >5ms', 'isr * >50us', 'heap', 'lost'")
+    ap.add_argument("--json", metavar="FILE", help="with --check: write the summary as JSON")
+    ap.add_argument("--junit", metavar="FILE", help="with --check: write the --fail-on results as JUnit XML")
     a = ap.parse_args()
+    if (a.fail_on or a.json or a.junit) and a.check is None:
+        ap.error("--fail-on, --json and --junit go with --check SECONDS (with --replay: --check 0)")
 
     # a plain kill (SIGTERM) must also stop a QEMU we started
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
@@ -522,11 +567,11 @@ def main():
 
 
 def run(a, model, qemu):
-    for t in a.trigger:
+    for t in a.trigger + [c for c in a.fail_on if c.strip() != "lost"]:
         try:
             model.add_trigger(t)
         except ValueError as e:
-            print(f"ghazni scope: bad --trigger '{t}': {e}", file=sys.stderr)
+            print(f"ghazni scope: bad condition '{t}': {e}", file=sys.stderr)
             return 2
     link = Link(a)
     state = {"stop": False, "prompt": False, "started": False, "eof": False,
@@ -551,8 +596,14 @@ def run(a, model, qemu):
             print(f"  trigger '{tr['text']}': {tr['hits']} hits")
         if a.perfetto:
             json.dump(model.perfetto(), open(a.perfetto, "w"))
-        with open(os.environ.get("SCOPE_JSON", os.devnull), "w") as f:
+        with open(a.json or os.environ.get("SCOPE_JSON", os.devnull), "w") as f:
             json.dump(s, f)
+        results = fail_on_results(a.fail_on, s, ok)
+        failed = [r for r in results if not r["passed"]]
+        for r in results:
+            print(f"  {'FAIL' if not r['passed'] else 'pass'}: {r['condition']}: {r['detail']}")
+        if a.junit:
+            write_junit(a.junit, results, s)
         if not a.replay:
             link.write(b"trace stream off\r")
             time.sleep(0.3)
@@ -560,7 +611,9 @@ def run(a, model, qemu):
         link.close()
         if state["capture"]:
             state["capture"].close()
-        return 0 if ok else 1
+        if not ok:
+            return 1
+        return 3 if failed else 0
 
     Handler.model, Handler.link, Handler.live, Handler.capture = model, link, model, state["capture"]
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)

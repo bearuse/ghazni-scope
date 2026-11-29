@@ -162,6 +162,28 @@ if "posix" in targets:
     if make("freertos-posix"):
         exe = os.path.join(ROOT, "examples", "freertos-posix", "build", "demo")
         verify(scope(f"env SCOPE_RUN_S=8 {exe}", 3), "posix")
+        # CI use: --fail-on (exit 3, JUnit XML), then the same conditions over the recording
+        with tempfile.TemporaryDirectory() as tmp:
+            rec, junit = os.path.join(tmp, "rec.bin"), os.path.join(tmp, "j.xml")
+            conds = ["--fail-on", "resp consumer >1us", "--fail-on", "isr * >10s", "--fail-on", "lost"]
+            r = subprocess.run(SCOPE + ["--exec", f"env SCOPE_RUN_S=8 {exe}", "--check", "3", "--quiet",
+                                        "--record", rec, "--junit", junit] + conds,
+                               env=TOOL_ENV, capture_output=True, text=True, timeout=120)
+            import xml.etree.ElementTree as ET
+            suite = ET.parse(junit).getroot() if os.path.exists(junit) else None
+            cases = {c.get("name"): c.find("failure") is not None for c in suite} if suite is not None else {}
+            check("posix: --fail-on: exit 3, the failed condition in the output and the JUnit report, the others pass",
+                  r.returncode == 3 and "FAIL: resp consumer >1us" in r.stdout
+                  and cases == {"resp consumer >1us": True, "isr * >10s": False, "lost": False}
+                  and suite.get("failures") == "1", (r.returncode, r.stdout[-400:], cases))
+            r2 = subprocess.run(SCOPE + ["--replay", rec, "--check", "0", "--quiet", "--fail-on", "isr * >10s",
+                                         "--fail-on", "lost"], env=TOOL_ENV, capture_output=True, text=True, timeout=60)
+            r3 = subprocess.run(SCOPE + ["--replay", rec, "--check", "0", "--quiet", "--fail-on", "resp consumer >1us"],
+                                env=TOOL_ENV, capture_output=True, text=True, timeout=60)
+            r4 = subprocess.run(SCOPE + ["--replay", rec, "--check", "0", "--fail-on", "resp consumer 5ms"],
+                                env=TOOL_ENV, capture_output=True, text=True, timeout=60)
+            check("posix: --fail-on over a recording: 0 when nothing happens, 3 when it does, 2 for a bad condition",
+                  (r2.returncode, r3.returncode, r4.returncode) == (0, 3, 2), (r2.returncode, r3.returncode, r4.returncode))
         ev, sg, snap = live_stream(exe, 4)
         import collections
         t1 = max(e[0] for e in ev) - 0.05            # what both have for sure

@@ -477,6 +477,8 @@ class Model:
                 val = ""
             what = f"{label} {val}" if kind == "state" else f"{label} {TRIGGER_KINDS[kind]} {val}".rstrip()
             tr["hits"] += 1
+            if tr["hits"] == 1:
+                tr["first"] = [start, what]
             self.trig_hits.append((start, tr["id"], what, kind, label, val))
 
     def _close(self, task, t):
@@ -605,7 +607,7 @@ class Model:
                 "serves": [x for x in self.serves if x[4] > cut][-20000:],
                 "open_serves": [[v[0], k, v[1], v[2], self.now] for k, v in self._serve_open.items()],
                 "semcount": [x for x in self.semcount if x[0] > cut],
-                "triggers": [{"id": x["id"], "text": x["text"], "hits": x["hits"]} for x in self.triggers],
+                "triggers": [{"id": x["id"], "text": x["text"], "hits": x["hits"], "first": x.get("first")} for x in self.triggers],
                 "trig_hits": list(self.trig_hits)[-200:],
                 "scope": {"us": self.scope_us, "pct": round(self.scope_pct, 1),
                           "avg_pct": round(self.scope_us / 1e4 / self.uptime, 2) if self.uptime else 0},
