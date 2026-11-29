@@ -103,16 +103,19 @@ void scope_port_write(const uint8_t *buf, size_t n);   /* PC로 바이트 보내
 | 시간 초과 | 깨어난 스레드의 `tx_thread_suspend_status`가 성공이 아니면 |
 | 인터럽트와 처리 시간 | `_tx_execution_isr_enter` / `_exit` (번호 = 예외 번호, IPSR) |
 | 힙(Memory Heap) | 바이트 풀: `tx_byte_allocate`(확장 지점 `TX_BYTE_ALLOCATE_EXTENSION`), `tx_byte_release` |
+| 블록 풀: 남은 블록 수, 블록을 기다림 | `TX_TRACE_BLOCK_ALLOCATE` / `RELEASE`. 화면에는 개수 객체(세마포어처럼)로: 가져가면 하나 줄고 돌려주면 하나 늚 |
+| 응용 타이머(`tx_timer_create`)가 만료되고 콜백이 도는 구간 | 만들 때(`TX_TRACE_TIMER_CREATE`) 기록기가 콜백 앞에 끼어듦(아래) |
 | 통계: 스레드별 CPU 시간, 스택 사용량 | 기록기가 잰 실행 시간. 스택은 ThreadX가 새 스택을 0xEF로 채워 두므로 그 흔적이 남은 곳까지 |
 
 **ThreadX의 추적 지점은 서비스의 맨 앞에 있습니다.** 그래서 기록기는 "지금 객체 상태로 보아 이 호출이 바로 성공하나"를 계산합니다. 예를 들어 세마포어 수가 0보다 크면 `tx_semaphore_get`은 바로 가져갑니다. 바로 안 되면 스레드가 기다리게 되고, 나중에 누군가 깨울 때(`TX_TRACE_THREAD_RESUME`) "기다리던 그 객체를 받았다"를 기록합니다. 화면에서는 FreeRTOS와 똑같이 보입니다.
+
+**응용 타이머.** ThreadX에는 타이머가 만료되는 순간의 추적 지점이 없습니다. 그래서 기록기는 타이머를 만들 때(`tx_timer_create` 안의 추적 지점, 인터럽트가 막힌 동안) 그 타이머의 콜백 자리에 자기 함수를 넣고, 원래 콜백과 인자를 표에 적어 둡니다. 만료되면 기록기 함수가 "타이머 만료"를 기록하고 원래 콜백을 그대로 부릅니다. 여러분의 코드는 달라지지 않습니다. 화면에는 `timer tick100` 열에 콜백이 돈 구간이 막대로 나오고, 그 안에서 한 일(세마포어 주기 등)은 ThreadX의 타이머 스레드가 한 일로 보입니다. 기록기 표는 `SCOPE_MAX_TIMERS`(기본 16)개이고, 넘으면 그 타이머는 기록 없이 그대로 동작합니다. 지운 타이머(`tx_timer_delete`)는 표에서 빠집니다.
 
 **mutex의 우선순위 상속은 깨어남이 아닙니다.** ThreadX는 상속할 때 스레드를 준비 목록에서 잠깐 뺐다 다시 넣습니다(상태 `TX_PRIORITY_CHANGE`). 기록기는 이것을 깨어남으로 세지 않습니다.
 
 ### 아직 안 되는 것
 
-- **응용 타이머(`tx_timer_create`)의 만료**는 따로 표시하지 않습니다(추적 지점이 없음). 콜백은 `System Timer Th` 스레드의 실행 구간으로 보이고, 콜백 안에서 한 일(세마포어 주기 등)은 그 스레드가 한 일로 보입니다.
-- 블록 풀(`tx_block_allocate`), 바이트 풀을 기다리다 받은 할당은 힙에 나오지 않습니다(기다린 이유는 `recv`로 나옴).
+- 바이트 풀을 기다리다 받은 할당은 힙에 나오지 않습니다(기다린 이유는 `recv`로 나옴).
 - ThreadX SMP(여러 CPU)는 아직 아닙니다.
 - 실제 보드로는 아직 해 보지 않았습니다(QEMU의 Cortex-M3에서만 시험). Cortex-M4/M7 포트도 같은 알림 함수를 부르므로 같은 방법으로 될 것입니다.
 
@@ -134,7 +137,7 @@ make -C examples/threadx-mps2 run                   # 빌드 → QEMU 실행 →
 | 세마포어 `done` | | `low`가 주고 `high`가 가져감 |
 | `controller` → 이벤트 플래그 `flags` → `worker` | 8, 7 | 비트 두 개, 상태 머신(IDLE → MEASURE → SEND) |
 | 인터럽트 `timer0`(20 ms) → 세마포어 `isr_sem` → `isr_handler` | 4 | 인터럽트에서 세마포어 주기 |
-| 응용 타이머 `tick100`(100 ms) → 세마포어 `log_sem` → `logger` → 큐 `log_q` → `printer` | 7, 8 | 타이머 콜백은 ThreadX의 타이머 스레드에서 |
+| 응용 타이머 `tick100`(100 ms) → 세마포어 `log_sem` → `logger` → 큐 `log_q` → `printer` | 7, 8 | 타이머 콜백은 ThreadX의 타이머 스레드에서. 메시지는 블록 풀 `blocks`의 블록에 담기고 `printer`가 돌려줌 |
 | `tracer` | 31 | Scope의 스트림을 보냄(가장 낮은 우선순위) |
 
 예제의 파일:
@@ -169,6 +172,7 @@ make -C examples/threadx-mps2 run-snapshot   # 1.5초 뒤 일부러 죽는 예�
 |---|---|---|
 | `SCOPE_RING_EVENTS` | 2048 | 링에 담는 사건 수(2의 거듭제곱, 하나에 16바이트) |
 | `SCOPE_MAX_TASKS` / `SCOPE_MAX_OBJECTS` / `SCOPE_MAX_IRQS` | 32 / 32 / 8 | 표 크기 |
+| `SCOPE_MAX_TIMERS` | 16 | 만료를 기록하는 응용 타이머 수 |
 | `SCOPE_PERIOD_MS` | 10 | tracer가 링을 비우는 주기 |
 | `SCOPE_TASK_PRIO` | `TX_MAX_PRIORITIES - 1` | tracer의 우선순위(가장 낮음) |
 | `SCOPE_TASK_STACK` | 2048 | tracer의 스택(바이트) |
@@ -195,4 +199,4 @@ RAM: 링 32 KiB(2048개) + 표 약 3 KiB + 프레임 버퍼 약 3 KiB + tracer �
 python3 tests/run_freertos.py threadx
 ```
 
-예제를 빌드해 QEMU에서 돌리고 도구로 읽어 19가지를 확인합니다: 스트림과 유실 없음, 스레드 이름(타이머 스레드 포함), 우선순위 변환, 객체 이름과 종류, 막힌 이유 일곱 가지(큐 받기·보내기, mutex, 이벤트 플래그, 세마포어 둘, log_q), sleep, mutex 잡은 구간, 매 주기 상속(9 → 5 → 9), 큐가 0에서 8(가득)까지, 세마포어 수, 누가 누구를 깨웠나(열두 갈래, 상속은 깨어남 아님), 인터럽트 번호와 처리 시간(SysTick 수 μs), printf·상태 머신·사용자 값, 바이트 풀, 통계(CPU·스택, tracer 10 % 미만), 전환과 idle, 도는 보드의 스냅숏, 죽은 보드의 비행 기록기. CI에서도 매번 돕니다.
+예제를 빌드해 QEMU에서 돌리고 도구로 읽어 21가지를 확인합니다: 스트림과 유실 없음, 스레드 이름(타이머 스레드 포함), 우선순위 변환, 객체 이름과 종류, 막힌 이유 일곱 가지(큐 받기·보내기, mutex, 이벤트 플래그, 세마포어 둘, log_q), sleep, mutex 잡은 구간, 매 주기 상속(9 → 5 → 9), 큐가 0에서 8(가득)까지, 세마포어 수, 누가 누구를 깨웠나(열두 갈래, 상속은 깨어남 아님), 인터럽트 번호와 처리 시간(SysTick 수 μs), printf·상태 머신·사용자 값, 바이트 풀, 응용 타이머의 만료와 콜백, 블록 풀의 남은 수, 통계(CPU·스택, tracer 10 % 미만), 전환과 idle, 도는 보드의 스냅숏, 죽은 보드의 비행 기록기. CI에서도 매번 돕니다.

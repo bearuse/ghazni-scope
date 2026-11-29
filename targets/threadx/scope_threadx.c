@@ -4,8 +4,9 @@
  *   - the port, around every context switch (_tx_execution_thread_exit /
  *     _enter) and interrupt (_tx_execution_isr_enter / _exit);
  *   - its in-line trace points (TX_TRACE_IN_LINE_INSERT): a thread made
- *     ready, a semaphore, mutex, queue or event flags call, a priority
- *     change, a byte pool release;
+ *     ready, a semaphore, mutex, queue, event flags or block pool call, a
+ *     priority change, a byte pool release, an application timer created
+ *     (its callback then goes through the recorder: the expiry);
  *   - the byte pool's allocate extension.
  * Each puts 16-byte events into a RAM ring with interrupts masked; nothing
  * else happens in the kernel's paths. A thread named "tracer" at the
@@ -196,6 +197,8 @@ struct obj_rec {
 static struct obj_rec objs[SCOPE_MAX_OBJECTS];
 static uint8_t nobjs;
 
+#define H_BLOCKPOOL 0x80                /* oid(): a block pool, shown as a count (free blocks) */
+
 static uint8_t oid(void *h, uint8_t kind)
 {
     if (!h)
@@ -213,14 +216,19 @@ static uint8_t oid(void *h, uint8_t kind)
         case SCOPE_OBJ_MUTEX:     nm = ((TX_MUTEX *)h)->tx_mutex_name; break;
         case SCOPE_OBJ_QUEUE:     nm = ((TX_QUEUE *)h)->tx_queue_name; break;
         case SCOPE_OBJ_EVGROUP:   nm = ((TX_EVENT_FLAGS_GROUP *)h)->tx_event_flags_group_name; break;
+        case SCOPE_OBJ_TIMER:     nm = ((TX_TIMER *)h)->tx_timer_name; break;
+        case H_BLOCKPOOL:         nm = ((TX_BLOCK_POOL *)h)->tx_block_pool_name; break;
         }
+        static const char *const pre[] = { "ev", "mtx", "sem", "q", "flags", "tmr" };
+        const char *prefix = kind == H_BLOCKPOOL ? "pool" : pre[kind < 6 ? kind : 0];
+        if (kind == H_BLOCKPOOL)
+            kind = SCOPE_OBJ_SEMAPHORE;
         o->handle = h;
         o->kind = kind;
         copy_name(o->name, nm);
         if (!o->name[0]) {              /* no name: kind and number */
-            static const char *const pre[] = { "ev", "mtx", "sem", "q", "flags" };
             unsigned n = nobjs, i = 0;
-            for (const char *p = pre[kind < 5 ? kind : 0]; *p; p++)
+            for (const char *p = prefix; *p; p++)
                 o->name[i++] = *p;
             if (n >= 10)
                 o->name[i++] = (char)('0' + n / 10);
@@ -262,7 +270,8 @@ static uint32_t why(TX_THREAD *t)
         st = cb && ((TX_QUEUE *)cb)->tx_queue_enqueued == 0 ? SCOPE_ST_RECV : SCOPE_ST_SEND;
         o = oid(cb, SCOPE_OBJ_QUEUE);
         break;
-    default:                st = SCOPE_ST_RECV; break;      /* a memory pool, a driver, ... */
+    case TX_BLOCK_MEMORY:   st = SCOPE_ST_RECV; o = oid(cb, H_BLOCKPOOL); break;
+    default:                st = SCOPE_ST_RECV; break;      /* the byte pool, a driver, ... */
     }
     return o == SCOPE_NONE ? st : st | (uint32_t)SCOPE_BLK_OBJECT << 8 | (uint32_t)o << 16;
 }
@@ -381,6 +390,10 @@ static void resumed(TX_THREAD *t, unsigned long prev_state)
             put(q->tx_queue_available_storage == 0 ? TEV_SIGNAL : TEV_TAKE, id, o, (uint32_t)q->tx_queue_enqueued);
         }
         break;
+    case TX_BLOCK_MEMORY:               /* a released block went straight to it */
+        if (ok && (o = oid(cb, H_BLOCKPOOL)) != SCOPE_NONE)
+            put(TEV_TAKE, id, o, (uint32_t)((TX_BLOCK_POOL *)cb)->tx_block_pool_available);
+        break;
     default:
         ok = 1;                         /* sleep, suspend: no object */
         break;
@@ -388,6 +401,48 @@ static void resumed(TX_THREAD *t, unsigned long prev_state)
     if (!ok)
         put(TEV_TIMEOUT, id, 0, 0);     /* timed out or aborted */
     sync_prio(id, t);
+}
+
+/* ---- application timers: ThreadX has no trace point at an expiry, so each
+ * timer's callback goes through here (set up when the timer is created, its
+ * own function and argument kept): the expiry is a signal of the timer
+ * object, and the callback runs right after, in ThreadX's timer thread */
+#ifndef SCOPE_MAX_TIMERS
+#define SCOPE_MAX_TIMERS 16
+#endif
+static struct { TX_TIMER *timer; VOID (*fn)(ULONG); ULONG arg; } timers[SCOPE_MAX_TIMERS];
+
+static VOID timer_expired(ULONG slot)
+{
+    if (slot >= SCOPE_MAX_TIMERS || !timers[slot].fn)
+        return;
+    uint8_t o = oid(timers[slot].timer, SCOPE_OBJ_TIMER);
+    if (o != SCOPE_NONE)
+        put(TEV_SIGNAL, me(), o, 0);
+    timers[slot].fn(timers[slot].arg);
+}
+
+static void timer_wrap(TX_TIMER *t)
+{
+    TX_TIMER_INTERNAL *in = &t->tx_timer_internal;
+    if (in->tx_timer_internal_timeout_function == timer_expired)
+        return;
+    for (ULONG i = 0; i < SCOPE_MAX_TIMERS; i++)
+        if (!timers[i].fn) {
+            timers[i].timer = t;
+            timers[i].fn = in->tx_timer_internal_timeout_function;
+            timers[i].arg = in->tx_timer_internal_timeout_param;
+            in->tx_timer_internal_timeout_function = timer_expired;
+            in->tx_timer_internal_timeout_param = i;
+            return;
+        }                               /* no slot left: the timer works, unrecorded */
+}
+
+static void timer_unwrap(TX_TIMER *t)
+{
+    for (int i = 0; i < SCOPE_MAX_TIMERS; i++)
+        if (timers[i].timer == t)
+            timers[i].timer = 0, timers[i].fn = 0;
 }
 
 void scope_tx_trace(unsigned long ev, void *a, unsigned long b, unsigned long c, unsigned long d)
@@ -453,6 +508,22 @@ void scope_tx_trace(unsigned long ev, void *a, unsigned long b, unsigned long c,
             put(TEV_TAKE, me(), o, (uint32_t)got);
         break;
     }
+    case TX_TRACE_BLOCK_ALLOCATE:               /* d blocks free */
+        if (d && (o = oid(a, H_BLOCKPOOL)) != SCOPE_NONE)
+            put(TEV_TAKE, me(), o, (uint32_t)(d - 1));
+        break;
+    case TX_TRACE_BLOCK_RELEASE: {              /* c threads waiting: the first gets the block */
+        TX_BLOCK_POOL *bp = (TX_BLOCK_POOL *)a;
+        if ((o = oid(a, H_BLOCKPOOL)) != SCOPE_NONE)
+            put(TEV_SIGNAL, me(), o, (uint32_t)(c ? bp->tx_block_pool_available : bp->tx_block_pool_available + 1));
+        break;
+    }
+    case TX_TRACE_TIMER_CREATE:                 /* the callback goes through timer_expired */
+        timer_wrap((TX_TIMER *)a);
+        break;
+    case TX_TRACE_TIMER_DELETE:
+        timer_unwrap((TX_TIMER *)a);
+        break;
     case TX_TRACE_BYTE_RELEASE: {               /* b the block */
         uint8_t who = me();
         uint32_t m = irq_save();                /* the two halves back to back */

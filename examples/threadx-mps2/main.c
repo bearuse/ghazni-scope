@@ -9,7 +9,8 @@
  *   controller -> event flags "flags" -> worker   bits, a state machine
  *   interrupt TIMER0 every 20 ms                  puts "isr_sem" from the ISR
  *   application timer "tick100" (100 ms)          puts "log_sem" (in ThreadX's timer thread)
- *   logger -> queue "log_q" -> printer            one message each time
+ *   logger -> queue "log_q" -> printer            one message each time, in a block of
+ *                                                 block pool "blocks" (printer gives it back)
  *
  * ThreadX priorities: 0 is the most urgent.
  *   qemu-system-arm -M mps2-an385 -display none -monitor none -serial stdio -kernel build/demo.elf
@@ -40,6 +41,8 @@ static TX_MUTEX bus_lock;
 static TX_SEMAPHORE done, isr_sem, log_sem;
 static TX_EVENT_FLAGS_GROUP flags;
 static TX_BYTE_POOL heap;
+static TX_BLOCK_POOL blocks;
+static ULONG blocks_area[4 * (16 + sizeof(void *)) / sizeof(ULONG)];
 static TX_TIMER tick100;
 static ULONG samples_buf[8], log_buf[4 * 2];
 static UCHAR heap_area[8192];
@@ -170,8 +173,13 @@ static void logger(ULONG arg)
     (void)arg;
     for (ULONG n = 0;; n++) {
         tx_semaphore_get(&log_sem, TX_WAIT_FOREVER);
-        ULONG msg[2] = { n, tx_time_get() };
-        tx_queue_send(&log_q, msg, MS(10));
+        VOID *blk;
+        if (tx_block_allocate(&blocks, &blk, MS(10)) != TX_SUCCESS)
+            continue;
+        *(ULONG *)blk = tx_time_get();
+        ULONG msg[2] = { n, (ULONG)(uintptr_t)blk };
+        if (tx_queue_send(&log_q, msg, MS(10)) != TX_SUCCESS)
+            tx_block_release(blk);
     }
 }
 
@@ -183,6 +191,7 @@ static void printer(ULONG arg)
         tx_queue_receive(&log_q, msg, TX_WAIT_FOREVER);
         if (msg[0] % 10 == 0)
             scope_printf(4, "log #%u", (unsigned)msg[0]);
+        tx_block_release((VOID *)(uintptr_t)msg[1]);
     }
 }
 
@@ -225,6 +234,7 @@ void tx_application_define(void *first_unused_memory)
     tx_byte_pool_create(&heap, "heap", heap_area, sizeof heap_area);
     tx_queue_create(&samples, "samples", 1, samples_buf, sizeof samples_buf);
     tx_queue_create(&log_q, "log_q", 2, log_buf, sizeof log_buf);
+    tx_block_pool_create(&blocks, "blocks", 16, blocks_area, sizeof blocks_area);
     tx_mutex_create(&bus_lock, "bus_lock", TX_INHERIT);
     tx_semaphore_create(&done, "done", 0);
     tx_semaphore_create(&isr_sem, "isr_sem", 0);

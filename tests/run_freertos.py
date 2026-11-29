@@ -237,7 +237,7 @@ def threadx_verify(s, tag="threadx"):
           prio.get("high") == 122 and prio.get("low") == 118 and prio.get("tracer") == 96, prio)
     kinds = dict(zip(o["notifications"], o["ntfn_kinds"]))
     want = {"samples": "queue", "log_q": "queue", "bus_lock": "mutex", "done": "semaphore", "isr_sem": "semaphore",
-            "log_sem": "semaphore", "flags": "event group"}
+            "log_sem": "semaphore", "flags": "event group", "tick100": "timer", "blocks": "semaphore"}
     check(f"{tag}: objects found by the recorder, with ThreadX's names and their kinds", kinds == want, kinds)
     if kinds != want:
         return
@@ -282,6 +282,14 @@ def threadx_verify(s, tag="threadx"):
           and got[11] > 100
           and not any(k[1] == "ntw" and k[2] == names["low"] for k in comm),     # inheritance is no wake-up
           list(zip(flows, got)))
+    cbs = [h for h in s["holds"] if h[0] == obj["tick100"]]
+    check(f"{tag}: application timer tick100: an expiry every 100 ms, its callback in ThreadX's timer thread",
+          len(cbs) >= span / 0.1 * 0.6 and all(h[1] == names["System Timer Th"] for h in cbs)
+          and comm.get((names["System Timer Th"], "ntfn", obj["tick100"]), 0) >= len(cbs) - 1,
+          (len(cbs), cbs[:3]))
+    free = [x[2] for x in s["semcount"] if x[1] == obj["blocks"]]
+    check(f"{tag}: block pool 'blocks' as a count of free blocks: logger takes one (4 -> 3), printer gives it back",
+          free and set(free) == {3, 4} and free.count(3) >= span / 0.1 * 0.6, sorted(set(free)))
     isr = {x[0]: x for x in s["isr_stats"]}
     st = sorted(x[3] for x in s["isr"] if x[2] == 15)
     p99 = st[len(st) * 99 // 100] if st else 1      # (the first few ms: interrupts held off at start-up)
