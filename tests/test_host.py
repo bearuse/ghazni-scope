@@ -412,4 +412,16 @@ with tempfile.TemporaryDirectory() as tmp:
           and "<< worse" in p_worse.stdout and len(jd.get("worse", [])) >= 2 and "only in after" in p_new.stdout,
           (p_same.returncode, p_worse.returncode, p_bad.returncode, p_new.returncode, p_bad.stderr[-200:], p_new.stdout[-300:]))
 
+# ---- release notes (tools/release_notes.py): one version's CHANGELOG section
+print("=== release notes ===")
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from release_notes import notes                       # noqa: E402
+CL = "# changes\n\n## 0.2.0\n\n- b\n- c\n\n## 0.1.0\n\n- a\n"
+check("release notes: a version's section only, nothing of the next; none for a version not there",
+      notes("0.2.0", CL) == "- b\n- c\n" and notes("0.1.0", CL) == "- a\n" and notes("0.3.0", CL) is None,
+      (notes("0.2.0", CL), notes("0.1.0", CL), notes("0.3.0", CL)))
+cur = __import__("ghazni_scope").__version__
+check("release notes: this version has its section in CHANGELOG.md (a release needs it)",
+      bool(notes(cur, open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read())), cur)
+
 sys.exit(1 if fails else 0)

@@ -1,0 +1,74 @@
+# A release: push a tag v<version> (the version in ghazni_scope/__init__.py,
+# with its section in CHANGELOG.md) and this builds the package, runs the
+# host tests against it, and makes a GitHub Release with the changelog's
+# notes, the wheel and sdist, and both manual PDFs.
+#   git tag v0.12.1 && git push origin v0.12.1
+# PyPI (optional): set the repository variable PYPI_PUBLISH to "true" after
+# adding this repository as a trusted publisher on pypi.org (no token):
+# project ghazni-scope, workflow release.yml, environment pypi.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: the tag is the package's version, and the changelog has its notes
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('ghazni_scope/__init__.py').read()).group(1))")
+          test "$tag" = "$ver" || { echo "tag v$tag, but the package says $ver"; exit 1; }
+          python3 tools/release_notes.py "$ver" > notes.md
+          cat notes.md
+      - name: build (wheel, sdist)
+        run: |
+          python3 -m venv /tmp/b && /tmp/b/bin/pip install -q build
+          /tmp/b/bin/python -m build -o dist .
+          ls -l dist
+      - name: the built wheel, tested
+        run: |
+          python3 -m venv /tmp/t && /tmp/t/bin/pip install -q dist/*.whl
+          SCOPE_INSTALLED=1 /tmp/t/bin/python tests/test_host.py
+          /tmp/t/bin/ghazni-scope --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/
+            notes.md
+
+  github-release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+      - name: GitHub Release with the notes, the package and the manuals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "Ghazni Scope ${GITHUB_REF_NAME#v}" --notes-file notes.md \
+            dist/* docs/pdf/Ghazni-Scope-Manual.pdf docs/pdf/Ghazni-Scope-Manual.en.pdf
+
+  pypi:
+    needs: build
+    if: vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

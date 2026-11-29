@@ -1,5 +1,14 @@
 # 변경 이력
 
+## 0.12.2
+
+**릴리스 자동화** ([docs/RELEASE.md](docs/RELEASE.md))
+- 태그 `v<버전>`을 올리면 `.github/workflows/release.yml`이: 태그와 패키지 버전이 같은지, 변경 이력에 그 절이 있는지 확인 → wheel·sdist 빌드 → 만든 wheel로 단위 시험 → GitHub Release(설명 = 변경 이력의 그 절, 첨부 = wheel, sdist, 매뉴얼 PDF 두 개)
+- PyPI(선택): 저장소 변수 `PYPI_PUBLISH=true`와 PyPI의 신뢰할 수 있는 게시자 설정이 있으면 같이 올림(토큰 없음)
+- `tools/release_notes.py`(변경 이력에서 한 버전의 절), 단위 시험
+- 패키지 설명·키워드·분류(PyPI용)
+- 참고: `pyproject.toml`의 `license = {text = "MIT"}`는 setuptools가 2027년 2월까지 받는 옛 형식. 새 형식은 setuptools 77 이상(Python 3.9 이상)이 필요해 Python 3.8 지원을 끝낼 때 바꿈
+
 ## 0.12.1
 
 - 영어 사용 매뉴얼 `docs/MANUAL.en.md`와 PDF `docs/pdf/Ghazni-Scope-Manual.en.pdf`(한국어판과 같은 장 번호). 그림 `docs/img/how-it-works.en.svg`
