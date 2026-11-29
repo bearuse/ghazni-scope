@@ -28,12 +28,12 @@ udp <this host as the target sees it> <port>') into the shell when it sees
 the prompt, and 'trace stream off' when it exits. The FreeRTOS recorder
 streams from the start.
 """
-import argparse, collections, json, os, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse
+import argparse, collections, json, os, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
 from .protocol import Splitter, parse
-from .model import Model, KEEP_S
+from .model import Model, KEEP_S, DELTA_KEYS, ORDER_SLACK_S
 # a window of a long recording: a little under what the model keeps (reading stops a
 # frame past the window's end, and the model then trims to its last KEEP_S)
 WINDOW_S = KEEP_S - 5
@@ -317,29 +317,64 @@ def reader(link, model, args, state):
 # that 1 ms twice. Each delta drops what the previous message already carried.
 DELTA_LISTS = ("segments", "ready", "marks", "events", "instances", "users", "texts", "states", "heap",
                "isr", "prios", "blocked", "holds", "serves", "semcount", "load")
-DELTA_TAIL = 5000           # the overlap is at the end of each list
+DELTA_TAIL_S = 0.01         # the overlap (1 ms) is at the end of each list: what was
+                            # sent within this much of a list's newest item is kept
 
 
 def delta_tails(d):
-    return {k: collections.Counter(json.dumps(x) for x in d.get(k, [])[-DELTA_TAIL:]) for k in DELTA_LISTS}
+    """per list: (its newest time, the items sent within DELTA_TAIL_S of it)"""
+    out = {}
+    for k in DELTA_LISTS:
+        items, key = d.get(k, []), DELTA_KEYS[k]
+        if not items:
+            continue
+        top = max(key(x) for x in items[-200:])
+        tail = []
+        for x in reversed(items):
+            if key(x) >= top - DELTA_TAIL_S:
+                tail.append(json.dumps(x))
+            elif key(x) < top - DELTA_TAIL_S - ORDER_SLACK_S:
+                break
+        out[k] = (top, collections.Counter(tail))
+    return out
 
 
 def dedupe_delta(d, prev):
     """-> (d without the items prev already sent, the tails to check the next delta against).
     Counted: two identical items (two equal allocations in the same microsecond) are
-    both kept unless both were sent already."""
-    tails = delta_tails(d)
+    both kept unless both were sent already. Only items no newer than what was sent
+    can be repeats: the rest are kept without a look."""
+    tails = delta_tails(d)                      # of all d holds: the next delta overlaps it
     for k in DELTA_LISTS:
         if k in d and prev.get(k):
-            seen, keep = collections.Counter(prev[k]), []
+            top, seen = prev[k]
+            seen, keep, key = collections.Counter(seen), [], DELTA_KEYS[k]
             for x in d[k]:
-                j = json.dumps(x)
-                if seen[j] > 0:
-                    seen[j] -= 1
-                else:
-                    keep.append(x)
+                if key(x) <= top and seen:
+                    j = json.dumps(x)
+                    if seen[j] > 0:
+                        seen[j] -= 1
+                        continue
+                keep.append(x)
             d[k] = keep
+    for k, v in prev.items():                   # a list with nothing new: its tail still holds
+        tails.setdefault(k, v)
     return d, tails
+
+
+class _GzipStream:
+    """A gzip stream written message by message: each flush ends a deflate block,
+    so the browser can decode what came so far."""
+
+    def __init__(self, raw):
+        self.raw, self.z = raw, zlib.compressobj(1, zlib.DEFLATED, 31)
+
+    def write(self, b):
+        self.raw.write(self.z.compress(b))
+
+    def flush(self):
+        self.raw.write(self.z.flush(zlib.Z_SYNC_FLUSH))
+        self.raw.flush()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -432,11 +467,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
+            out = self.wfile
+            if "gzip" in self.headers.get("Accept-Encoding", ""):
+                # about a quarter of the bytes (the events are repetitive JSON): what a
+                # browser on another computer needs over Wi-Fi. Level 1, flushed after
+                # each message so it arrives at once (~2 ms a delta)
+                self.send_header("Content-Encoding", "gzip")
+                out = _GzipStream(self.wfile)
             self.end_headers()
+            self.wfile, raw = out, self.wfile
             try:
                 snap = self.model.snapshot()
                 snap["source"] = Handler.source
                 self.wfile.write(b"event: full\ndata: " + json.dumps(snap).encode() + b"\n\n")
+                self.wfile.flush()
                 last, console_n, ver, gen = snap["now"], snap["console_n"], self.model.version, Handler.gen
                 prev = delta_tails(snap)
                 while True:
@@ -462,6 +506,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 pass
+            finally:
+                self.wfile = raw
         else:
             self._send(404, "text/plain", b"not found")
 

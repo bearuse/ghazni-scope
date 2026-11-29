@@ -238,6 +238,25 @@ check("live deltas: items of the overlap sent once, a late item (another CPU) st
       d1["events"] == [[0.2005, "wake", 0, 3, 0, 0]] and d1["segments"] == [[0, 2, 0.2, 0.3]]
       and d2["events"] == [[0.19, "irq", 1, 0, 0, 5], [0.4, "wake", 0, 1, 0, 0]], (d1, d2))
 
+# live deltas read each list backwards from its end (not all 200,000 events every
+# 200 ms): the same items as a full scan, items a little out of order included
+import random                                               # noqa: E402
+from ghazni_scope.model import recent, DELTA_KEYS          # noqa: E402
+rnd, ok = random.Random(7), True
+for name, key in DELTA_KEYS.items():
+    seq, t = [], 0.0
+    for _ in range(3000):
+        t += rnd.random() * 0.002
+        tt = t - (rnd.random() * 0.3 if rnd.random() < 0.05 else 0)     # another CPU, a bit late
+        x = [tt] * 6
+        if name == "isr":
+            x[3] = 0.0
+        seq.append(x)
+    for cut in (-1e9, 1.0, t - 0.2, t - 0.001, t + 1):
+        if recent(seq, name, cut) != [x for x in seq if key(x) > cut]:
+            ok = False
+check("live deltas: reading a list backwards gives what a full scan gives (late items too)", ok)
+
 # ---- RTT through a GDB server: a fake server holding the target's memory;
 # the buffer wraps (write offset behind the read offset)
 print("=== RTT reader (GDB remote protocol) ===")
@@ -463,6 +482,16 @@ with tempfile.TemporaryDirectory() as tmp:
             except OSError:
                 pass
             _t.sleep(0.1)
+        # the live stream, compressed (what a browser asks for): decoded, the first message whole
+        import zlib as _zlib
+        rs = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{wport}/stream",
+                                                           headers={"Accept-Encoding": "gzip"}), timeout=30)
+        zd, got = _zlib.decompressobj(31), b""
+        while b"\n\n" not in got:
+            got += zd.decompress(rs.read1(65536))
+        rs.close()
+        gz = (rs.headers.get("Content-Encoding"), got.split(b"\n", 1)[0],
+              "tasks" in _json.loads(got.split(b"\n\n", 1)[0].split(b"data: ", 1)[1]))
         w = get("/recwindow?t=200", b"")
         _t.sleep(0.3)
         sn = get("/snapshot")
@@ -477,6 +506,8 @@ with tempfile.TemporaryDirectory() as tmp:
           info.get("long") and len(info["overview"]) == 600 and abs(info["window"][0] - 485) < 1
           and w.get("ok") and abs(w["window"][0] - 142.5) < 0.01 and segs and 138 <= min(x[2] for x in segs) <= 143
           and 257 <= max(x[3] for x in segs) <= 259, (info.get("window"), w, segs and (min(x[2] for x in segs), max(x[3] for x in segs))))
+    check("live stream compressed (gzip) when the browser accepts it: the first message decodes whole",
+          gz == ("gzip", b"event: full", True), gz)
     check("long recording through the tool: opened in the page (/load, to disk), long; back to --replay's own file after",
           up.get("ok") and up.get("long") and info2.get("long") and back.get("ok") and info3.get("long"), (up, info2.get("long"), info3.get("long")))
 

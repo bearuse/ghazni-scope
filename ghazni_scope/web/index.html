@@ -774,6 +774,9 @@ function drawTrace() {
   const tpx = t => (t - win.t0) / (win.t1 - win.t0) * along;
   const tOf = px => win.t0 + px / along * (win.t1 - win.t0);
   traceGeom = { RULER, HEAD, cw, along, cols, tOf, LAB, w, nCols };
+  // zoomed out, thousands of items fall in one pixel of a column: draw the first, skip
+  // the rest until the drawing moves on (px: where the item ends along the time axis)
+  const crowd = (seen, key, px, gap = 0.3) => { if (px <= (seen[key] ?? -1e9) + gap) return true; seen[key] = px; return false; };
   // rect in (time, column) space
   function R(ts, te, c, f0, f1) {
     const a = tpx(ts), b = Math.max(tpx(te), a + 0.6), x0 = c * cw + f0 * cw, x1 = c * cw + f1 * cw;
@@ -845,10 +848,13 @@ function drawTrace() {
   }
   // interrupt handlers (v3): bars in the IRQ column, IRQ to IRQ_END
   g.fillStyle = KCOL.irq;
+  const isrSeen = {};
   for (let i = lowerBound(D.isr, 0, win.t0 - 0.05); i < D.isr.length && D.isr[i][0] <= win.t1; i++) {
     const [s, cpu, id, d] = D.isr[i];
     if (!vis(s, s + d)) continue;
-    const r = R(s, s + d, irqCol(id), .25, .75); g.fillRect(...r);
+    const r = R(s, s + d, irqCol(id), .25, .75);
+    if (crowd(isrSeen, id, vert ? r[1] + r[3] : r[0] + r[2])) continue;
+    g.fillRect(...r);
     hits.push({ box: r, kind: "isr", s, d, id, cpu });
   }
   // why each task is not running: a thin line from blocking to waking, with the reason
@@ -882,8 +888,11 @@ function drawTrace() {
   // object columns: who holds a mutex, who serves an endpoint, semaphore counts, signals
   if (objs.length) {
     g.save(); g.font = "10px -apple-system, Segoe UI, Noto Sans KR, sans-serif";
+    const barSeen = {}, waitSeen = {}, cntSeen = {}, cntLab = {};
     const bar = (c, s, e, who, txt, info) => {
-      const r = R(s, e, c, .2, .8); g.fillStyle = color(who, .75); g.fillRect(...r);
+      const r = R(s, e, c, .2, .8);
+      if (crowd(barSeen, c + ":" + who, vert ? r[1] + r[3] : r[0] + r[2])) return;
+      g.fillStyle = color(who, .75); g.fillRect(...r);
       const big = vert ? r[3] : r[2];
       if (big > 14) { g.fillStyle = "#fff"; g.save(); g.beginPath(); g.rect(...r); g.clip(); g.textAlign = "center";
         if (vert) g.fillText(txt, r[0] + r[2] / 2, r[1] + 11); else g.fillText(txt, r[0] + Math.min(r[2] / 2, 40), r[1] + r[3] / 2 + 4); g.restore(); }
@@ -901,13 +910,17 @@ function drawTrace() {
       if (!(kind === 1 && st === 3) && !(kind === 2 && ntfnKind(obj) !== "event")) continue;
       const c = objCol.get((kind === 1 ? "ep" : "nt") + obj);
       if (c === undefined || !vis(s, e)) continue;
-      const r = R(s, e, c, .84, .9); g.fillStyle = color(task, .6); g.fillRect(...r);
+      const r = R(s, e, c, .84, .9);
+      if (crowd(waitSeen, c + ":" + task, vert ? r[1] + r[3] : r[0] + r[2])) continue;
+      g.fillStyle = color(task, .6); g.fillRect(...r);
     }
     for (let i = lowerBound(D.semcount, 0, win.t0); i < D.semcount.length && D.semcount[i][0] <= win.t1; i++) {
       const [t, n, cnt] = D.semcount[i], c = objCol.get("nt" + n); if (c === undefined) continue;
       const r = R(t, t, c, 0, 1), x = vert ? r[0] + r[2] / 2 : r[0], y = vert ? r[1] : r[1] + r[3] / 2;
+      if (crowd(cntSeen, c, vert ? y : x, 1)) continue;
       g.fillStyle = KCOL.take; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill();
-      g.fillStyle = css("--ink"); g.textAlign = "left"; g.fillText(String(cnt), x + 6, y + 4);
+      if (!crowd(cntLab, c, vert ? y : x, 11)) {       // the count where it does not overwrite the last
+        g.fillStyle = css("--ink"); g.textAlign = "left"; g.fillText(String(cnt), x + 6, y + 4); }
       hits.push({ box: [x - 5, y - 5, 10, 10], kind: "obj", info: `<b>${esc(objLabel("nt", n))}</b><br>${T(isBuf(ntfnKind(n)) ? "{0} 바이트" : "개수 {0}", cnt)}<br>${fmtT(t)}` });
     }
     const ev0 = lowerBound(D.events, 0, win.t0), ev1 = lowerBound(D.events, 0, win.t1 + 1e-12);
@@ -947,11 +960,13 @@ function drawTrace() {
     hits.push({ box: r, kind: "seg", task, cpu, s, e });
   }
   // marks: throttle, fault, timeout, irq, timer
+  const markSeen = {};
   for (let i = lowerBound(D.marks, 0, win.t0); i < D.marks.length && D.marks[i][0] <= win.t1; i++) {
     const [t, kind, cpu, a, arg] = D.marks[i];
     let c = kind === "irq" ? irqCol(arg) : kind === "timer" ? irqCol(timerId) : (byCpu ? cpu : colOf.get(a));
     if (c === undefined) continue;
     const r = R(t, t, c, 0, 1), x = vert ? r[0] + r[2] / 2 : r[0], y = vert ? r[1] : r[1] + r[3] / 2;
+    if (kind !== "fault" && crowd(markSeen, c + kind, vert ? y : x, 1)) continue;     // a fault always shows
     g.fillStyle = KCOL[kind] || muted; g.strokeStyle = g.fillStyle;
     g.beginPath();
     if (kind === "throttle") { g.moveTo(x - 5, y + 4); g.lineTo(x + 5, y + 4); g.lineTo(x, y - 5); g.fill(); }
