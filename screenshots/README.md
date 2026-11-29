@@ -129,3 +129,14 @@ mutex `bus_lock` 하나에 일어난 일을 시간순으로 봅니다. 매 주�
 
 - 조건이 맞을 때마다 ⚑ 북마크가 생기고, 화면이 그 순간에서 멈춥니다.
 - 이 장면은 consumer의 응답이 수십 ms나 걸린 이유를 보여 줍니다. mutex를 잡은 `low`가 상속받은 우선순위 5로 도는 동안, 우선순위 3인 `consumer`는 CPU를 받지 못하고 기다렸습니다(옅은 회색 띠).
+
+## Zephyr
+
+### Zephyr: 우선순위 역전과 상속
+![Zephyr](zephyr-trace.png)
+
+`examples/zephyr`를 `native_sim`(Zephyr를 Linux 프로그램으로)에서 받은 화면입니다([docs/ZEPHYR.md](../docs/ZEPHYR.md)).
+
+- `low`(9)가 `k_mutex` `bus_lock`을 잡고 일하는 동안 `high`(5)가 `lock bus_lock`으로 막히고, `low`의 우선순위가 9 → 5로 오릅니다(오른쪽 액터 목록과 레이블의 숫자는 Zephyr의 숫자: 작을수록 급함).
+- `mid`(6)는 `low`가 mutex를 놓은 뒤에야 돕니다.
+- `sys_clock` 열은 시스템 시계 인터럽트, `semaphore isr_sem` 열은 그 안의 k_timer 함수가 준 세마포어입니다.

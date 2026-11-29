@@ -8,6 +8,7 @@
 |---|---|---|
 | **FreeRTOS** (V11) | 이 저장소의 `targets/freertos` (C 파일 하나 + 헤더) | [docs/FREERTOS.md](docs/FREERTOS.md) |
 | **ESP32** (CPU 2개), **ESP32-C3** (RISC-V, CPU 1개): ESP-IDF 5.x | 컴포넌트 `targets/esp-idf/ghazni_scope` (프로젝트에 두 줄) | [docs/ESP-IDF.md](docs/ESP-IDF.md) |
+| **Zephyr** (v4.0) | 모듈 `targets/zephyr` (`prj.conf`에 세 줄) | [docs/ZEPHYR.md](docs/ZEPHYR.md) |
 | **Ghazni** | Ghazni 커널에 내장 (tracer 태스크) | Ghazni 저장소의 `docs/SCOPE.md` |
 | 그 밖의 RTOS | 스트림 형식만 맞추면 됨 | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 
@@ -130,6 +131,7 @@ Ghazni Scope is a free (MIT) live trace viewer for RTOSes, similar in spirit to 
 
 - ESP32 (dual core) and ESP32-C3 (RISC-V, single core) / ESP-IDF 5.x: the component `targets/esp-idf/ghazni_scope`; add it with `EXTRA_COMPONENT_DIRS` and set `CONFIG_FREERTOS_USE_TRACE_FACILITY=y`. Tested on both in Espressif's QEMU (`make -C examples/esp-idf run`, add `CHIP=esp32c3` for the C3; Docker is enough). See `docs/ESP-IDF.md`.
 - FreeRTOS V11: `targets/freertos` hooks FreeRTOS's trace macros (include `scope_freertos.h` at the end of `FreeRTOSConfig.h`, provide three port functions, call `scope_init()`). See `docs/FREERTOS.md`.
+- Zephyr v4.0: the module `targets/zephyr` (`ZEPHYR_EXTRA_MODULES`; `CONFIG_TRACING=y`, `CONFIG_TRACING_USER=y`, `CONFIG_GHAZNI_SCOPE=y`): thread switches with what a thread waits on (k_sem, k_mutex, k_msgq), priority inheritance, interrupts; priorities shown as Zephyr's own. Tested on `native_sim` (`make -C examples/zephyr run` with `ZEPHYR_BASE` set; no cross toolchain). See `docs/ZEPHYR.md`.
 - Ghazni: the kernel has the recorder built in.
 - Other RTOSes: implement the stream format in `docs/PROTOCOL.md` (`include/scope_encode.h` does the encoding).
 

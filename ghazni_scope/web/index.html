@@ -363,6 +363,7 @@ const EN = {
   "전송은 tracer 태스크가 직접 하며, 그 CPU 시간에": "The tracer task sends it itself; its CPU time includes",
   "스트림 전송 {0}가 들어 있습니다.": "{0} of sending the stream.",
   "인터럽트": "Interrupt", "커널 처리 시간: IRQ부터 처리 끝까지": "kernel handling time: from IRQ to the end", "처리 시간: scope_isr_begin부터 scope_isr_end까지": "handler time: scope_isr_begin to scope_isr_end",
+  "처리 시간: Zephyr가 인터럽트에 들어가서 나올 때까지": "handler time: from Zephyr's interrupt entry to its exit",
   "평균": "Avg", "합계": "Total",
   "기록 파일: ": "Recording: ", "연결 끊김": "Disconnected", "스트림 없음": "No stream", "실시간": "Live", "멈춤": "Paused",
   "실행 구간": "Run", "길이": "Length", "진행 중": "in progress", " (설정 {0})": " (base {0})", "CPU 사용": "CPU use", "평균 {0} % · 지금 {1} %": "average {0} % · now {1} %",
@@ -458,8 +459,14 @@ function osText() {
     userEmpty: "(scope_user)", smEmpty: "(scope_state)", heapEmpty: "(pvPortMalloc)",
   };
 }
+// Zephyr: the stream carries 127 - priority (higher = more urgent, as the others);
+// shown as Zephyr's own numbers (lower = more urgent)
+const prioText = v => v === undefined || v === null ? "?" : D.os === "Zephyr" ? 127 - v : v;
 function osTexts() {
   const o = osText();
+  if (D.os === "Zephyr") Object.assign(o, LANG === "en"
+    ? { heap: "Zephyr: the heap is not recorded yet", heapEmpty: "(Zephyr: not recorded)" }
+    : { heap: "Zephyr: 힙은 아직 기록하지 않습니다", heapEmpty: "(Zephyr: 기록 안 함)" });
   $("hUser").innerHTML = o.user; $("hSm").innerHTML = o.sm; $("hDeps").innerHTML = o.deps; $("hHeap").innerHTML = o.heap; $("cmd").placeholder = o.cmd;
 }
 const heapName = id => id === 0xFE ? T("(태스크 밖)") : tname(id);
@@ -519,7 +526,7 @@ function evLabel(e) {                   // [t, kind, cpu, a, b, arg]
     case "wake": return `${byWho(a)} ready`;
     case "irq": return irqName(arg) + (a !== NONE ? ` (during ${byWho(a)})` : "");
     case "irqend": return `${irqName(arg)} handled`;
-    case "prio": return `${byWho(a)} priority ${arg} → ${b}` + (b > arg ? " (inherited)" : " (given back)");
+    case "prio": return `${byWho(a)} priority ${prioText(arg)} → ${prioText(b)}` + (b > arg ? " (inherited)" : " (given back)");
     case "timeout": return `${byWho(a)}: timeout`;
     case "throttle": return `${byWho(a)}: CPU budget used up`;
     case "timer": return `timer fired (bits 0x${arg.toString(16)})`;
@@ -1328,7 +1335,7 @@ function drawDeps() {
     const [x, y] = pos[id], row = D.table.find(r => r.id === id) || {};
     out += `<g><rect x="${x - 56}" y="${y - 19}" width="112" height="38" rx="6" fill="${color(id, .18)}" stroke="${color(id)}" stroke-width="1.5"/>
       <text x="${x}" y="${y - 3}" text-anchor="middle" fill="var(--ink)" font-weight="600">${esc(tname(id))}</text>
-      <text x="${x}" y="${y + 12}" text-anchor="middle" fill="var(--muted)">prio ${row.prio ?? "?"} · CPU ${row.cpu_avg_pct ?? 0}%</text></g>`;
+      <text x="${x}" y="${y + 12}" text-anchor="middle" fill="var(--muted)">prio ${prioText(row.prio)} · CPU ${row.cpu_avg_pct ?? 0}%</text></g>`;
   }
   out += labels.join("");
   out += `<g transform="translate(16,${H - 46})"><line x1="0" y1="6" x2="26" y2="6" stroke="${KCOL.call}" stroke-width="3"/><text x="32" y="10" fill="var(--muted)">${T("CALL·SEND: 클라이언트 → 서버 (횟수 · 응답을 기다린 최대 시간)")}</text>
@@ -1393,13 +1400,13 @@ function drawStats() {
     ${T(D.os === "Ghazni" ? "전송은 UART로 받을 때 uart_drv, UDP로 받을 때 net 태스크가 하며, 그 CPU 시간에" : "전송은 tracer 태스크가 직접 하며, 그 CPU 시간에")} ${T("스트림 전송 {0}가 들어 있습니다.", fmtD(sc.sendUs / 1e6))}` : "";
   $("statTab").innerHTML = "<tr>" + cols.map(c => `<th class="${c[2] ? "l" : ""}" data-k="${c[0]}">${T(c[1])}${k === c[0] ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("") + "</tr>" +
     rows.map(r => `<tr class="click" data-task="${r.id}"><td class="l"><span class="sw" style="background:${color(r.id)}"></span>${esc(r.name)}</td>
-      <td>${r.prio}${r.prio !== r.base_prio ? "&lt;" + r.base_prio : ""}</td><td>${r.n ?? 0}</td>
+      <td>${prioText(r.prio)}${r.prio !== r.base_prio ? "&lt;" + prioText(r.base_prio) : ""}</td><td>${r.n ?? 0}</td>
       <td>${ms(r.exec_min)}</td><td>${ms(r.exec_avg)}</td><td><b>${ms(r.exec_max)}</b></td>
       <td>${ms(r.resp_min)}</td><td>${ms(r.resp_avg)}</td><td><b>${ms(r.resp_max)}</b></td>
       <td>${r.max_lat_ms ? fmtD(r.max_lat_ms / 1000) : "–"}</td><td>${r.cpu_ms ? fmtD(r.cpu_ms / 1000) : "–"}</td><td>${r.kern_ms ? fmtD(r.kern_ms / 1000) : "–"}</td><td>${r.kern_pct ?? 0}</td><td>${r.cpu_avg_pct ?? 0}</td>
       <td>${r.win_pct}</td><td>${r.cpu_pct}</td><td>${r.boosts || 0}</td><td>${r.throttles}</td><td>${r.stack}%</td></tr>`).join("");
   $("isrTab").innerHTML = !D.isrStats.length ? "" :
-    `<tr><th class="l">${T("인터럽트")} (${T(D.os === "Ghazni" ? "커널 처리 시간: IRQ부터 처리 끝까지" : "처리 시간: scope_isr_begin부터 scope_isr_end까지")})</th><th>${T("횟수")}</th><th>${T("평균")}</th><th>${T("최대")}</th><th>${T("합계")}</th><th>CPU %</th></tr>` +
+    `<tr><th class="l">${T("인터럽트")} (${T(D.os === "Ghazni" ? "커널 처리 시간: IRQ부터 처리 끝까지" : D.os === "Zephyr" ? "처리 시간: Zephyr가 인터럽트에 들어가서 나올 때까지" : "처리 시간: scope_isr_begin부터 scope_isr_end까지")})</th><th>${T("횟수")}</th><th>${T("평균")}</th><th>${T("최대")}</th><th>${T("합계")}</th><th>CPU %</th></tr>` +
     D.isrStats.map(([id, n, sum, max]) => `<tr><td class="l">${esc(irqName(id))}</td><td>${n}</td><td>${fmtD(sum / n)}</td><td><b>${fmtD(max)}</b></td>
       <td>${fmtD(sum)}</td><td>${D.now ? (sum / D.now * 100).toFixed(2) : 0}</td></tr>`).join("");
 }
@@ -1412,7 +1419,7 @@ function drawConsole() {
 }
 function drawLegend() {
   const html = Object.keys(D.tasks).map(Number).sort((a, b) => (D.tasks[b].prio - D.tasks[a].prio) || a - b).map(id =>
-    `<div data-task="${id}" class="${hidden.has(id) ? "off" : ""}"><span class="sw" style="background:${color(id)}"></span>${esc(tname(id))}<span class="p">${D.tasks[id].prio}</span></div>`).join("");
+    `<div data-task="${id}" class="${hidden.has(id) ? "off" : ""}"><span class="sw" style="background:${color(id)}"></span>${esc(tname(id))}<span class="p">${prioText(D.tasks[id].prio)}</span></div>`).join("");
   if ($("legend").dataset.h !== html) { $("legend").innerHTML = html; $("legend").dataset.h = html; }
 }
 function status() {
@@ -1453,7 +1460,7 @@ function selectSeg(hh) {
   <tr><td>${T("길이")}</td><td>${fmtD(hh.e - hh.s)}</td></tr><tr><td>CPU</td><td>${hh.cpu}</td></tr>
   ${inst ? `<tr><td>${T("인스턴스")}</td><td>${fmtT(inst[1])} ~ ${fmtT(inst[2])}</td></tr>
   <tr><td>${T("실행 시간")}</td><td>${fmtD(inst[3])}</td></tr><tr><td>${T("응답 시간")}</td><td>${fmtD(inst[4])}</td></tr>` : `<tr><td>${T("인스턴스")}</td><td>${T("진행 중")}</td></tr>`}
-  <tr><td>${T("우선순위")}</td><td>${row.prio ?? "?"}${row.prio !== row.base_prio ? T(" (설정 {0})", row.base_prio) : ""}</td></tr>
+  <tr><td>${T("우선순위")}</td><td>${prioText(row.prio)}${row.prio !== row.base_prio ? T(" (설정 {0})", prioText(row.base_prio)) : ""}</td></tr>
   <tr><td>${T("상태")}</td><td>${row.state ?? "?"}</td></tr><tr><td>${T("CPU 사용")}</td><td>${T("평균 {0} % · 지금 {1} %", row.cpu_avg_pct ?? 0, row.cpu_pct ?? 0)}</td></tr>
   <tr><td>${T("최장 깨어남 지연")}</td><td>${fmtD((row.max_lat_ms || 0) / 1000)}</td></tr></table>`);
   dirty();

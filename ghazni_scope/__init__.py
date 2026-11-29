@@ -1,2 +1,2 @@
 """Ghazni Scope: live RTOS trace viewer (Ghazni, FreeRTOS). MIT License."""
-__version__ = "0.9.0"
+__version__ = "0.10.0"

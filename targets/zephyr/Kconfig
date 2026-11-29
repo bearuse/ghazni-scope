@@ -1,0 +1,38 @@
+# Ghazni Scope recorder (docs/ZEPHYR.md). MIT License - see LICENSE.
+config GHAZNI_SCOPE
+	bool "Ghazni Scope recorder"
+	depends on TRACING_USER
+	select THREAD_NAME
+	select THREAD_MONITOR
+	help
+	  Records thread switches, wake-ups, interrupts, semaphores, mutexes
+	  (with priority inheritance), message queues and sleeps, and streams
+	  them on the console UART for the ghazni-scope host tool. Needs
+	  CONFIG_TRACING=y and CONFIG_TRACING_USER=y.
+
+if GHAZNI_SCOPE
+
+config GHAZNI_SCOPE_RING_EVENTS
+	int "Events kept in RAM (16 bytes each, a power of two)"
+	default 2048
+
+config GHAZNI_SCOPE_MAX_THREADS
+	int "Threads recorded"
+	default 32
+
+config GHAZNI_SCOPE_MAX_OBJECTS
+	int "Semaphores, mutexes and message queues recorded"
+	default 32
+
+config GHAZNI_SCOPE_PERIOD_MS
+	int "How often the writer thread sends (ms)"
+	default 10
+
+config GHAZNI_SCOPE_PRIORITY
+	int "The writer thread's priority"
+	default 14
+
+config GHAZNI_SCOPE_SNAPSHOT
+	bool "Flight recorder: no writer thread, nothing sent; a debugger reads the ring"
+
+endif

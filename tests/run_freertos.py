@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""FreeRTOS end to end: build the demo (examples/common/demo.c) for a
-target, run it, read its stream with ghazni-scope --check and
-check what the Scope saw.
+"""End to end: build the demo (examples/common/demo.c for FreeRTOS,
+examples/zephyr for Zephyr) for a target, run it, read its stream with
+ghazni-scope --check and check what the Scope saw.
 
     tests/run_freertos.py posix     FreeRTOS on Linux (POSIX port)
     tests/run_freertos.py mps2      FreeRTOS on Cortex-M3 in QEMU (mps2-an385)
@@ -12,6 +12,8 @@ check what the Scope saw.
     tests/run_freertos.py esp32     ESP32 (two CPUs, ESP-IDF) in Espressif's QEMU: with ESP-IDF
                                     (export.sh) or Docker (image espressif/idf, IDF_IMAGE)
     tests/run_freertos.py esp32c3   ESP32-C3 (RISC-V, one CPU), the same way
+    tests/run_freertos.py zephyr    Zephyr (examples/zephyr) as a Linux program (native_sim):
+                                    needs ZEPHYR_BASE (a Zephyr tree) and its Python packages
     tests/run_freertos.py           all of them (skipped where the tools are missing)
 """
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -190,7 +192,7 @@ def make(d, *args):
     return r.returncode == 0
 
 
-targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "mps2-snapshot", "esp32", "esp32c3"]
+targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "mps2-snapshot", "esp32", "esp32c3", "zephyr"]
 if "posix" in targets:
     print("=== FreeRTOS on Linux (POSIX port) ===")
     if make("freertos-posix"):
@@ -354,5 +356,63 @@ for chip in ("esp32", "esp32c3"):
                            shell=True, capture_output=True)
     else:
         check(f"{chip}: build", False)
+if "zephyr" in targets:
+    print("=== Zephyr (native_sim: Zephyr as a Linux program, simulated time) ===")
+    if not os.environ.get("ZEPHYR_BASE") or not shutil.which("cmake") or not shutil.which("ninja"):
+        print("  [SKIP] needs ZEPHYR_BASE (a Zephyr tree, its Python packages), cmake and ninja")
+        if sys.argv[1:]:
+            fails += 1
+    elif make("zephyr"):
+        exe = os.path.join(ROOT, "examples", "zephyr", "build", "zephyr", "zephyr.exe")
+        s = scope(f"{exe} --stop_at=12", 6)
+        if not s:
+            check("zephyr: the stream started", False, "no summary")
+        else:
+            names = {v["name"]: int(k) for k, v in s["tasks"].items()}
+            c, o = s["counters"], s["objects"]
+            check("zephyr: stream from Zephyr, events and no loss",
+                  s["os"] == "Zephyr" and c["events"] > 5000 and c["lost"] == 0 and c["gaps"] == 0, (s["os"], c))
+            check("zephyr: threads named (idle and the boot's dummy thread not among them)",
+                  {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "tracer", "main"} >= set(names)
+                  >= {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "tracer"}, sorted(names))
+            check("zephyr: priorities carried as 127 - Zephyr's (higher = more urgent)",
+                  {k: s["tasks"][str(v)]["prio"] for k, v in names.items() if k in ("high", "low", "isr_handler")}
+                  == {"high": 122, "low": 118, "isr_handler": 123}, {k: s["tasks"][str(v)]["prio"] for k, v in names.items()})
+            kinds = dict(zip(o["notifications"], o["ntfn_kinds"]))
+            check("zephyr: k_msgq, k_mutex and k_sem with their names and kinds",
+                  {k: kinds.get(k) for k in ("samples", "bus_lock", "done", "isr_sem")}
+                  == {"samples": "queue", "bus_lock": "mutex", "done": "semaphore", "isr_sem": "semaphore"}, kinds)
+            obj = {n: i for i, n in enumerate(o["notifications"])}
+            blk = s["blocked"] + [x[:6] for x in s["open_blocked"]]
+            on = lambda t, n, st: any(b[0] == names[t] and b[4] == 2 and b[5] == obj[n] and b[3] == st for b in blk)
+            check("zephyr: blocking reasons: consumer on the queue, producer sending to it (full), high on the mutex, "
+                  "isr_handler on its semaphore; sleeps",
+                  on("consumer", "samples", 4) and on("producer", "samples", 3) and on("high", "bus_lock", 4)
+                  and on("isr_handler", "isr_sem", 4) and any(b[3] == 7 and b[0] == names["controller"] for b in blk),
+                  [b for b in blk if b[4]][:8])
+            holds = [h for h in s["holds"] if h[0] == obj["bus_lock"]]
+            pr = [(p[1], p[2], p[3]) for p in s["prios"]]
+            check("zephyr: low holds bus_lock ~30 ms and inherits high's priority every cycle (9 -> 5 -> 9)",
+                  any(h[1] == names["low"] and 0.025 < h[3] - h[2] < 0.06 for h in holds)
+                  and pr.count((names["low"], 122, 118)) >= 4 and pr.count((names["low"], 118, 122)) >= 4, (holds[:3], pr[:4]))
+            q = [x[2] for x in s["semcount"] if x[1] == obj["samples"]]
+            comm = {(x[0], x[1], x[2]): x[3] for x in s["comm"]}
+            check("zephyr: queue fills and empties; flows producer -> samples -> consumer, "
+                  "sys_clock interrupt -> isr_sem -> isr_handler (k_timer every 20 ms)",
+                  q and max(q) == 8 and min(q) == 0 and comm.get((names["producer"], "ntfn", obj["samples"]), 0) > 1000
+                  and comm.get((obj["samples"], "ntw", names["consumer"]), 0) > 100
+                  and o["irqs"].get("0") == "sys_clock"
+                  and abs(comm.get((0, "isig", obj["isr_sem"]), 0) - s["now"] / 0.02) <= s["now"] / 0.02 * 0.1
+                  and comm.get((obj["isr_sem"], "ntw", names["isr_handler"]), 0) >= s["now"] / 0.02 * 0.9,
+                  (q and (max(q), min(q)), o["irqs"], {k: v for k, v in comm.items() if v > 50}))
+            texts = [t[3] for t in s["texts"]]
+            tab = {r["name"]: r for r in s["table"]}
+            check("zephyr: text, state machine, user values; statistics: busy-wait CPU time and stack use",
+                  any(t.startswith("sample ") for t in texts) and any("waited" in t for t in texts)
+                  and {x[3] for x in s["states"]} >= {"IDLE", "MEASURE", "SEND"} and len(s["users"]) > 10
+                  and tab["low"]["cpu_ms"] > 100 and tab["consumer"]["stack"][0] > 0,
+                  (texts[:2], {k: (v["cpu_ms"], v["stack"]) for k, v in tab.items()}))
+    else:
+        check("zephyr: build", False)
 print("ALL PASS" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)
