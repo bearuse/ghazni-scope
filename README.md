@@ -128,6 +128,8 @@ make test-ui          # 브라우저로 화면 12개를 열어 오류 없이 그
 
 ## English summary
 
+**The full user manual in English: [docs/MANUAL.en.md](docs/MANUAL.en.md) ([PDF](docs/pdf/Ghazni-Scope-Manual.en.pdf)).**
+
 Ghazni Scope is a free (MIT) live trace viewer for RTOSes, similar in spirit to Percepio Tracealyzer's live view. A small recorder on the target streams compact, COBS-framed events over any byte channel (UART, stdout, TCP); the `ghazni-scope` host tool (a Python package: `pipx install git+https://github.com/bearuse/ghazni-scope`) decodes them and serves a browser UI with a trace view (per task, per interrupt and per kernel object columns, blocking reasons, priority inheritance), event log, CPU load, instance graphs, user events, state machines, heap tracking, communication flow and statistics.
 
 - ESP32 (dual core) and ESP32-C3 (RISC-V, single core) / ESP-IDF 5.x: the component `targets/esp-idf/ghazni_scope`; add it with `EXTRA_COMPONENT_DIRS` and set `CONFIG_FREERTOS_USE_TRACE_FACILITY=y`. Tested on both in Espressif's QEMU (`make -C examples/esp-idf run`, add `CHIP=esp32c3` for the C3; Docker is enough). See `docs/ESP-IDF.md`.

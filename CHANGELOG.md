@@ -1,5 +1,10 @@
 # 변경 이력
 
+## 0.12.1
+
+- 영어 사용 매뉴얼 `docs/MANUAL.en.md`와 PDF `docs/pdf/Ghazni-Scope-Manual.en.pdf`(한국어판과 같은 장 번호). 그림 `docs/img/how-it-works.en.svg`
+- `make manual-pdf`가 두 PDF를 만듦(`tools/pdf/manual_html.py --lang en`). 한국어 표지에 Zephyr
+
 ## 0.12.0
 
 **화면에서 비교와 스냅숏**
