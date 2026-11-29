@@ -21,6 +21,8 @@ list(APPEND ZEPHYR_EXTRA_MODULES /path/to/ghazni-scope/targets/zephyr)
 
 또는 빌드할 때 `west build ... -- -DZEPHYR_EXTRA_MODULES=/path/to/ghazni-scope/targets/zephyr`.
 
+> **west 작업 공간 없이** CMake를 바로 부를 때(예: `cmake -B build -DBOARD=...`)는 Zephyr가 모듈 목록을 읽지 않아 위 줄이 무시됩니다. 그때는 `-DZEPHYR_MODULES=/path/to/ghazni-scope/targets/zephyr`를 주세요(예제의 Makefile이 알아서 합니다). 작업 공간 안에서는 `ZEPHYR_MODULES`를 주지 마세요. west가 아는 다른 모듈(HAL 등)이 빠집니다.
+
 **(2) `prj.conf`**:
 
 ```

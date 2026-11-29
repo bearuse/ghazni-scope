@@ -6,12 +6,15 @@
 BOARD   ?= native_sim/native/64
 SCOPE   ?= PYTHONPATH=../.. python3 -m ghazni_scope
 export ZEPHYR_TOOLCHAIN_VARIANT ?= $(if $(findstring native_sim,$(BOARD)),host,zephyr)
+# Zephyr reads modules from a west workspace; a tree without one needs them
+# named (ZEPHYR_MODULES; in a workspace that would replace west's list)
+MODULES := $(if $(shell cd "$(ZEPHYR_BASE)" 2>/dev/null && west topdir 2>/dev/null),,-DZEPHYR_MODULES=$(abspath ../../targets/zephyr))
 SRC     := CMakeLists.txt prj.conf $(wildcard boards/*) src/main.c ../../targets/zephyr/scope_zephyr.c \
            ../../targets/zephyr/include/tracing_user.h ../../targets/zephyr/Kconfig ../../include/scope_proto.h
 
 build/zephyr/zephyr.exe build/zephyr/zephyr.elf: $(SRC)
 	@test -n "$(ZEPHYR_BASE)" || { echo "set ZEPHYR_BASE to a Zephyr tree (docs/ZEPHYR.md)"; exit 1; }
-	cmake -S . -B build -G Ninja -DBOARD=$(BOARD) -Wno-dev >/dev/null
+	cmake -S . -B build -G Ninja -DBOARD=$(BOARD) $(MODULES) -Wno-dev >/dev/null
 	ninja -C build >/dev/null
 
 run: build/zephyr/zephyr.exe
