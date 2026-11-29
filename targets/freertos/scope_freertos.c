@@ -11,6 +11,7 @@
  *
  * MIT License - see LICENSE. */
 #include <stdarg.h>
+#include <stddef.h>
 #include <string.h>
 #ifdef ESP_PLATFORM                    /* ESP-IDF: FreeRTOS headers under freertos/ */
 #include "freertos/FreeRTOS.h"
@@ -43,6 +44,10 @@
 #endif
 #ifndef SCOPE_MAX_IRQS
 #define SCOPE_MAX_IRQS      8
+#endif
+#ifndef SCOPE_SNAPSHOT
+#define SCOPE_SNAPSHOT      0           /* 1: no tracer task, no stream; the ring keeps the
+                                           newest events for a debugger (--snapshot-gdb) */
 #endif
 #ifndef SCOPE_PERIOD_MS
 #define SCOPE_PERIOD_MS     10
@@ -94,8 +99,15 @@ static void put(uint8_t type, uint8_t a, uint8_t b, uint32_t arg)
     uint8_t c = SCOPE_CPU();
     uint32_t h = r_head[c];
     if (h - r_tail[c] >= RING_N) {
+#if SCOPE_SNAPSHOT
+        r_tail[c] = h - RING_N + 1;     /* flight recorder: the oldest goes */
+        goto write;
+#endif
         r_lost[c]++;
     } else {
+#if SCOPE_SNAPSHOT
+    write:;
+#endif
         struct scope_ev *e = &ring[c][h % RING_N];
         e->tick = scope_port_time();
         e->type = type;
@@ -508,7 +520,8 @@ void scope_rtos_heap(int op, void *addr, unsigned size)
 }
 
 /* ---- interrupts and user events */
-static struct { uint16_t id; char name[14]; } irqs[SCOPE_MAX_IRQS];
+struct irq_rec { uint16_t id; char name[14]; };
+static struct irq_rec irqs[SCOPE_MAX_IRQS];
 static uint8_t nirqs;
 
 static uint8_t running_task(void)
@@ -674,7 +687,7 @@ static void send_stats(void)
     send(frame, 16 + ntasks * (unsigned)sizeof(struct scope_task));
 }
 
-static void scope_task(void *arg)
+__attribute__((unused)) static void scope_task(void *arg)     /* unused in a flight recorder */
 {
     (void)arg;
     uint64_t seq = 0;
@@ -736,12 +749,41 @@ static void scope_task(void *arg)
     }
 }
 
+/* ---- snapshot: what a debugger reads to see the last events without the
+ * stream (ghazni-scope --snapshot-gdb, docs/FREERTOS.md "snapshot"). The
+ * ring keeps what it sent until it wraps, so it holds the last RING_N
+ * events of each CPU; this block says where everything is and how it is
+ * laid out, so the tool needs no debug information. */
+#define P_( x ) ( ( uintptr_t ) ( x ) )
+struct scope_snap_desc {
+    char magic[8];                      /* "GZSNAP" 0 1: version 1 */
+    uint8_t ver, ptr_size, ncores, os;
+    uint32_t ring_n;
+    uint64_t hz;                        /* set by scope_init */
+    uint16_t task_size, task_name, task_prio, task_base, obj_size, obj_name, obj_kind,
+             irq_size, irq_name, flags, r1, r2;
+    uintptr_t ring, head, tail, lost, tasks, ntasks, objs, nobjs, irqs, nirqs;
+};
+__attribute__((used)) struct scope_snap_desc scope_snap = {
+    { 'G', 'Z', 'S', 'N', 'A', 'P', 0, 1 }, 1, sizeof(void *), SCOPE_CORES, SCOPE_OS_FREERTOS,
+    RING_N, 0,
+    sizeof(struct task_rec), offsetof(struct task_rec, name), offsetof(struct task_rec, prio),
+    offsetof(struct task_rec, base), sizeof(struct obj_rec), offsetof(struct obj_rec, name),
+    offsetof(struct obj_rec, kind), sizeof(struct irq_rec), offsetof(struct irq_rec, name),
+    SCOPE_SNAPSHOT, 0, 0,
+    P_(ring), P_(r_head), P_(r_tail), P_(r_lost), P_(tasks), P_(&ntasks), P_(objs), P_(&nobjs),
+    P_(irqs), P_(&nirqs),
+};
+
 void scope_init(void)
 {
     t_start = scope_port_time();
+    scope_snap.hz = scope_port_hz();
     for (int c = 0; c < configNUMBER_OF_CORES; c++) {
         pending[c].task = SCOPE_NONE;
         out_task[c] = SCOPE_NONE;
     }
+#if !SCOPE_SNAPSHOT                     /* flight recorder only: nothing is sent */
     xTaskCreate(scope_task, "tracer", SCOPE_TASK_STACK, NULL, SCOPE_TASK_PRIO, NULL);
+#endif
 }

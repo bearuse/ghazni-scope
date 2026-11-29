@@ -19,6 +19,8 @@ jobs:
         run: python3 tests/run_freertos.py mps2
       - name: the same through RTT (QEMU's GDB server as the debug probe)
         run: python3 tests/run_freertos.py mps2-rtt
+      - name: snapshots through QEMU's GDB server (a running board, a crashed flight recorder)
+        run: python3 tests/run_freertos.py mps2-snapshot
       - name: web page in a browser (Playwright, Chromium)
         run: |
           npm install --no-save --no-package-lock playwright@1.49.1

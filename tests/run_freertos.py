@@ -7,6 +7,8 @@ check what the Scope saw.
     tests/run_freertos.py mps2      FreeRTOS on Cortex-M3 in QEMU (mps2-an385)
     tests/run_freertos.py mps2-rtt  the same, the stream read from an RTT buffer through
                                     QEMU's GDB server (as a debug probe would)
+    tests/run_freertos.py mps2-snapshot  no stream: the last events read from RAM through QEMU's GDB
+                                    server, while running and after a crash (flight recorder)
     tests/run_freertos.py esp32     ESP32 (two CPUs, ESP-IDF) in Espressif's QEMU: with ESP-IDF
                                     (export.sh) or Docker (image espressif/idf, IDF_IMAGE)
     tests/run_freertos.py esp32c3   ESP32-C3 (RISC-V, one CPU), the same way
@@ -188,7 +190,7 @@ def make(d, *args):
     return r.returncode == 0
 
 
-targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "esp32", "esp32c3"]
+targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "mps2-snapshot", "esp32", "esp32c3"]
 if "posix" in targets:
     print("=== FreeRTOS on Linux (POSIX port) ===")
     if make("freertos-posix"):
@@ -262,6 +264,59 @@ if "mps2-rtt" in targets:
             q.wait()
     else:
         check("mps2-rtt: build", False)
+if "mps2-snapshot" in targets:
+    print("=== FreeRTOS on Cortex-M3: snapshots through QEMU's GDB server (post-mortem) ===")
+    if not shutil.which(QEMU) or not shutil.which("clang") or not shutil.which("ld.lld"):
+        print("  [SKIP] needs qemu-system-arm, clang and ld.lld")
+        if sys.argv[1:]:
+            fails += 1
+    elif make("freertos-mps2") and make("freertos-mps2", "snapshot"):
+        import socket
+
+        def snapshot_of(elf, after_s, again_s=None):
+            so = socket.socket(); so.bind(("127.0.0.1", 0)); gport = so.getsockname()[1]; so.close()
+            q = subprocess.Popen([QEMU, "-M", "mps2-an385", "-display", "none", "-monitor", "none", "-serial", "null",
+                                  "-gdb", f"tcp:127.0.0.1:{gport}", "-kernel", elf],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(after_s)
+                out = [scope(None, 0, ["--snapshot-gdb", f"127.0.0.1:{gport}", "--elf", elf])]
+                if again_s:                 # it ran on: its clock moved (the module itself, for the time)
+                    time.sleep(again_s)
+                    sys.path.insert(0, ROOT)
+                    from ghazni_scope.snapshot import from_gdb
+                    out.append(from_gdb(f"127.0.0.1:{gport}", elf)[1])
+                    time.sleep(again_s)
+                    out.append(from_gdb(f"127.0.0.1:{gport}", elf)[1])
+                return out
+            finally:
+                q.kill()
+                q.wait()
+        mps2 = os.path.join(ROOT, "examples", "freertos-mps2")
+        a, b1, b2 = snapshot_of(os.path.join(mps2, "build", "demo.elf"), 2.0, 1.0)
+        ok = a and b1 and b2
+        names = {v["name"] for v in a["tasks"].values()} if a else set()
+        kinds = dict(zip(a["objects"]["notifications"], a["objects"]["ntfn_kinds"])) if a else {}
+        check("mps2-snapshot: a running target (the stream on): the ring's last 2048 events, task and object "
+              "names and kinds, and it runs on after (a later snapshot is later)",
+              ok and a["counters"]["events"] == 2048 and {"producer", "consumer", "tracer", "rx"} <= names
+              and kinds.get("samples") == "queue" and kinds.get("tick100") == "timer"
+              and len(a["segments"]) > 100 and b2["last_s"] > b1["last_s"] + 0.5,
+              (a and a["counters"], b1, b2, sorted(names)))
+        c, = snapshot_of(os.path.join(mps2, "build-snap", "demo.elf"), 3.0)
+        if c:
+            cnames = {int(k): v["name"] for k, v in c["tasks"].items()}
+            sw = [e for e in c["events"] if e[1] == "switch"]
+            texts = [t[3] for t in c["texts"]]
+        check("mps2-snapshot: flight recorder (no tracer, no stream) after a crash at 1.5 s: the events up to it, "
+              "the last switch into crasher, its last words last, nothing after",
+              c and "tracer" not in cnames.values() and c["counters"]["events"] > 4000
+              and 1.45 < c["now"] < 1.6 and cnames.get(sw[-1][4]) == "crasher"
+              and texts and texts[-1] == "about to crash" and c["events"][-1][1] == "print"
+              and c["events"][0][0] < 0.05,
+              c and (c["counters"], c["now"], texts[-2:], [(e[0], cnames.get(e[4])) for e in sw[-2:]]))
+    else:
+        check("mps2-snapshot: build", False)
 for chip in ("esp32", "esp32c3"):
     if chip not in targets:
         continue

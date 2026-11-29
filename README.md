@@ -91,6 +91,8 @@ make demo-m3
 
 화면마다 쓰는 법은 [docs/GUIDE.md](docs/GUIDE.md)에, 모든 화면의 캡처와 설명은 [screenshots/](screenshots/README.md)에 있습니다.
 
+**보드가 멈췄을 때**: 스트림이 없어도 디버거(GDB 서버)만 붙이면 기록기의 RAM에 남은 마지막 이벤트를 읽어 같은 화면으로 봅니다(`ghazni-scope --snapshot-gdb localhost:3333 --elf app.elf`). UART가 없는 보드는 아무것도 보내지 않는 비행 기록기 모드(`-DSCOPE_SNAPSHOT=1`)로 쓸 수 있습니다. [docs/MANUAL.md](docs/MANUAL.md) 8.2절.
+
 ## 저장소 구성
 
 ```
@@ -152,6 +154,8 @@ ghazni-scope --serial /dev/ttyUSB0 --baud 921600             # then open http://
 The user manual is [docs/MANUAL.md](docs/MANUAL.md) (Korean).
 
 Costs on a Cortex-M3: about 8.7 KB of code and 39 KB of RAM (32 KB of it the event ring, `-DSCOPE_RING_EVENTS=512` makes it 8 KB). The detailed documents (`docs/`) are in Korean.
+
+Post-mortem: `ghazni-scope --snapshot-gdb localhost:3333 --elf app.elf` stops the target through a GDB server, reads the recorder's last events (its RAM ring keeps them until it wraps) and the names, lets it run on, and shows them like a recording. `-DSCOPE_SNAPSHOT=1` makes a flight recorder: no tracer task, nothing sent, the ring overwrites the oldest (manual, 8.2).
 
 In CI, `ghazni-scope ... --check 30 --fail-on "resp high >5ms" --fail-on lost --junit results.xml` exits with 3 when a timing condition is broken (see the manual, 8.1).
 

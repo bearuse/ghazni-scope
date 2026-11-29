@@ -499,6 +499,41 @@ GitHub Actions 예 (QEMU에서 펌웨어를 돌리는 경우):
 
 ---
 
+### 8.2 멈춘 보드 보기: 스냅숏 (사후 분석)
+
+보드가 멈췄거나(HardFault, 무한 루프) 스트림을 받을 길(UART)이 없을 때도, **디버거만 붙일 수 있으면** 멈추기 직전의 일을 볼 수 있습니다.
+
+**왜 되나**: 기록기는 이벤트를 RAM의 링에 넣고, 보낸 뒤에도 지우지 않습니다. 링이 한 바퀴 돌아 덮어쓰기 전까지 남아 있으므로, 링에는 언제나 **가장 최근 이벤트 N개**(기본 2048개, CPU마다)가 있습니다. `ghazni-scope`가 GDB 서버로 보드를 잠깐 멈추고, 그 링과 태스크·객체 이름을 읽어서, 보드가 보냈을 법한 스트림으로 바꿔 보여 줍니다. 화면, `--check`, 트리거, `--fail-on`이 저장한 기록을 열 때와 똑같이 동작합니다.
+
+```sh
+# 보드에 디버그 프로브를 꽂고 GDB 서버를 띄운 뒤 (OpenOCD면 :3333, J-Link GDB Server면 :2331)
+ghazni-scope --snapshot-gdb localhost:3333 --elf build/app.elf
+#  snapshot: 2048 events over the last 0.502 s (up to 12.345 s on the target's clock), 13 tasks, ...
+#  → http://localhost:8800 에서 보기
+ghazni-scope --snapshot-gdb localhost:3333 --elf build/app.elf --record crash.gzscope   # 파일로 남기기
+```
+
+- `--elf`는 보드에서 도는 바로 그 ELF여야 합니다. 그 안의 `scope_snap`(기록기가 자기 RAM의 배치를 적어 둔 작은 표)의 주소를 씁니다. ELF가 없으면 `--snapshot-addr 0x2000…`로 주소를 직접 줍니다.
+- 읽은 뒤 연결을 끊으면 보드는 계속 돕니다(GDB의 detach). 멈춘 채로 두고 싶으면 디버거로 다시 멈추세요.
+- 읽는 동안 보드는 잠깐(수십 ms) 멈춥니다.
+- 통계(CPU %, 스택)는 없습니다. 그 숫자는 스트림의 'S' 프레임으로만 오기 때문입니다. 실행 구간에서 계산하는 것(실행 횟수, 최대 실행 시간, 깨어남 지연)은 있습니다.
+
+**비행 기록기 모드** (`SCOPE_SNAPSHOT=1`): UART를 아예 쓰지 않는 보드를 위한 모드입니다. 컴파일할 때 `-DSCOPE_SNAPSHOT=1`을 주면
+
+- `tracer` 태스크를 만들지 않고 아무것도 보내지 않습니다(그만큼 CPU와 UART를 아낌).
+- 링이 차면 **가장 오래된 것을 덮어씁니다**(스트리밍 모드에서는 새 것을 버리고 '유실'로 셈).
+- 링을 키울수록 더 오래 전까지 봅니다: `-DSCOPE_RING_EVENTS=8192`(이벤트 하나에 16바이트, 8192개 = 128 KB). 데모는 초당 약 4000개라 8192개면 약 2초입니다.
+
+**해 보기** (QEMU의 GDB 서버가 프로브 역할):
+
+```sh
+make -C examples/freertos-mps2 run-snapshot
+```
+
+비행 기록기 모드로 빌드한 Cortex-M3 데모를 QEMU에서 돌립니다. 1.5초 뒤 `crasher` 태스크가 "about to crash"를 남기고 잘못된 명령을 실행해 HardFault로 멈춥니다. 3초 뒤 스냅숏을 읽으면, 화면의 맨 끝에 `crasher`로 전환된 것과 그 마지막 글이 보이고 그 뒤로는 아무것도 없습니다(인터럽트까지 막힘). 실제 보드에서 같은 일이 생기면 이렇게 "무엇이 마지막에 돌았나"를 봅니다.
+
+`tests/run_freertos.py mps2-snapshot`이 이 두 가지(도는 보드의 스냅숏, 멈춘 보드의 사후 분석)를 확인합니다. ESP32(CPU 2개)는 Espressif QEMU의 GDB 서버로 손으로 한 번 해 봤습니다(두 CPU의 링을 합쳐 읽음; 자동 시험은 아님). 실제 프로브(J-Link, ST-Link, ESP32의 OpenOCD)로는 아직 해 보지 않았습니다.
+
 ## 9. 사용자 이벤트: 내 코드의 값과 상태 보기
 
 RTOS 이벤트만으로는 알 수 없는 것(센서 값, 처리한 개수, 내 프로그램의 상태)을 직접 남길 수 있습니다.
@@ -562,6 +597,7 @@ ghazni-scope [연결 하나] [옵션 ...]
 | `--rtt-gdb 호스트:포트` | GDB 서버로 RTT 버퍼를 읽음. `--elf 앱.elf` 또는 `--rtt-addr 0x20000008`, `--rtt-channel 이름|번호`(기본 Scope), `--rtt-poll 밀리초`(기본 10) |
 | `--exec "명령"` | 그 프로그램의 표준 출력을 받음 |
 | `--replay 파일` | 저장한 기록을 봄 |
+| `--snapshot-gdb 호스트:포트` | 스트림 없이: GDB 서버로 보드를 잠깐 멈추고 링의 마지막 이벤트를 읽어 보여 줌(8.2절). `--elf 앱.elf` 또는 `--snapshot-addr 주소`. `--record 파일`이면 파일로도 |
 | `--qemu ELF [--smp N]`, `--net 주소` 등 | Ghazni 전용 (Ghazni 문서) |
 
 **그 밖에**
