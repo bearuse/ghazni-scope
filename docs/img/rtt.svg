@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 270" width="960" height="270" font-family="'Noto Sans KR','Nanum Gothic','Apple SD Gothic Neo','Malgun Gothic',sans-serif">
+  <!-- RTT: the target writes a ring in its RAM, the probe reads it over SWD/JTAG (docs/RTT.md 1) -->
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4a5568"/>
+    </marker>
+    <marker id="arb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2b6cb0"/>
+    </marker>
+  </defs>
+  <rect width="960" height="270" fill="#ffffff"/>
+
+  <!-- target -->
+  <rect x="16" y="34" width="560" height="220" rx="10" fill="#f6f8fb" stroke="#a0aec0" stroke-width="1.5"/>
+  <text x="32" y="26" font-size="15" font-weight="700" fill="#1a202c">타깃</text>
+
+  <rect x="34" y="62" width="120" height="70" rx="8" fill="#ffffff" stroke="#718096"/>
+  <text x="94" y="92" font-size="15" font-weight="700" fill="#1a202c" text-anchor="middle">CPU</text>
+  <text x="94" y="112" font-size="11.5" fill="#4a5568" text-anchor="middle">tracer 태스크</text>
+
+  <!-- RAM -->
+  <rect x="200" y="50" width="356" height="188" rx="8" fill="#ffffff" stroke="#718096"/>
+  <text x="216" y="72" font-size="13" font-weight="700" fill="#1a202c">RAM</text>
+  <rect x="216" y="82" width="324" height="44" rx="6" fill="#fefcbf" stroke="#d69e2e"/>
+  <text x="378" y="100" font-size="12" font-weight="700" fill="#744210" text-anchor="middle">제어 블록 "SEGGER RTT"</text>
+  <text x="378" y="117" font-size="11" fill="#744210" text-anchor="middle">버퍼가 어디에 있고 얼마나 큰지, WrOff, RdOff</text>
+
+  <text x="216" y="148" font-size="12" font-weight="700" fill="#1a202c">버퍼 "Scope" (4 KB 고리)</text>
+  <g transform="translate(216,156)">
+    <rect x="0" y="0" width="324" height="28" rx="4" fill="#ebf4ff" stroke="#90cdf4"/>
+    <rect x="62" y="3" width="148" height="22" fill="#63b3ed"/>
+    <text x="136" y="18.5" font-size="11" fill="#ffffff" text-anchor="middle">아직 안 읽은 바이트</text>
+    <line x1="62" y1="-2" x2="62" y2="40" stroke="#2b6cb0" stroke-width="1.5"/>
+    <line x1="210" y1="-2" x2="210" y2="40" stroke="#c05621" stroke-width="1.5"/>
+    <text x="62" y="54" font-size="11" fill="#2b6cb0" text-anchor="middle">RdOff</text>
+    <text x="62" y="68" font-size="10.5" fill="#4a5568" text-anchor="middle">프로브가 읽은 곳</text>
+    <text x="210" y="54" font-size="11" fill="#c05621" text-anchor="middle">WrOff</text>
+    <text x="210" y="68" font-size="10.5" fill="#4a5568" text-anchor="middle">타깃이 쓴 곳</text>
+  </g>
+
+  <path d="M154,104 C178,104 180,170 214,170" fill="none" stroke="#c05621" stroke-width="1.6" marker-end="url(#ar)"/>
+  <text x="40" y="160" font-size="11.5" fill="#4a5568">쓰고 WrOff를 올림</text>
+  <text x="40" y="177" font-size="11.5" fill="#4a5568">(레지스터·인터럽트</text>
+  <text x="40" y="194" font-size="11.5" fill="#4a5568">쓰지 않음)</text>
+
+  <!-- probe -->
+  <line x1="556" y1="150" x2="650" y2="150" stroke="#2b6cb0" stroke-width="3" marker-end="url(#arb)"/>
+  <text x="604" y="128" font-size="12" font-weight="700" fill="#2b6cb0" text-anchor="middle">SWD / JTAG</text>
+  <text x="604" y="172" font-size="10.5" fill="#2c5282" text-anchor="middle">CPU가 도는 동안</text>
+  <text x="604" y="187" font-size="10.5" fill="#2c5282" text-anchor="middle">RAM을 직접 읽음</text>
+
+  <rect x="652" y="98" width="130" height="104" rx="8" fill="#ffffff" stroke="#718096"/>
+  <text x="717" y="128" font-size="14" font-weight="700" fill="#1a202c" text-anchor="middle">디버그 프로브</text>
+  <text x="717" y="148" font-size="11" fill="#4a5568" text-anchor="middle">J-Link, ST-Link,</text>
+  <text x="717" y="164" font-size="11" fill="#4a5568" text-anchor="middle">CMSIS-DAP …</text>
+  <text x="717" y="186" font-size="10.5" fill="#718096" text-anchor="middle">읽고 RdOff를 올림</text>
+
+  <line x1="782" y1="150" x2="818" y2="150" stroke="#4a5568" stroke-width="1.6" marker-end="url(#ar)"/>
+
+  <rect x="820" y="98" width="124" height="104" rx="8" fill="#ffffff" stroke="#718096"/>
+  <text x="882" y="124" font-size="13" font-weight="700" fill="#1a202c" text-anchor="middle">PC</text>
+  <text x="882" y="146" font-size="11" fill="#4a5568" text-anchor="middle">ghazni-scope</text>
+  <text x="882" y="166" font-size="10.5" fill="#718096" text-anchor="middle">--tcp (J-Link,</text>
+  <text x="882" y="181" font-size="10.5" fill="#718096" text-anchor="middle">OpenOCD) 또는</text>
+  <text x="882" y="196" font-size="10.5" fill="#718096" text-anchor="middle">--rtt-gdb</text>
+</svg>

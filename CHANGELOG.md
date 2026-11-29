@@ -9,6 +9,7 @@
 - 데모에 타이머 `tick100`, `logger`·`printer`(메시지 버퍼 `log_mb`), `rx`(인터럽트 → 스트림 버퍼 `rx_sb`). POSIX·Cortex-M3 예제는 `configUSE_TIMERS 1`, `stream_buffer.c`
 - 시험: 모든 타깃(POSIX, Cortex-M3 UART·RTT, ESP32, ESP32-C3)에서 콜백 주기·길이, 흐름 일곱 가지, 막힌 이유, 버퍼 바이트 수. 화면 시험에 레이블
 - 스크린샷 `18-timer-notify-buffers.png`
+- 문서: 매뉴얼 1.1절의 "어떻게 동작하나"와 RTT.md의 RTT 그림을 글자 그림(PDF에서 줄이 어긋났음) 대신 SVG 그림으로(`docs/img/how-it-works.svg`, `rtt.svg`)
 
 **고친 것**
 - 스케줄러 시작 전에 부른 큐·세마포어 등은 "태스크 밖"으로(전에는 마지막에 만든 태스크로 잘못 보임)
