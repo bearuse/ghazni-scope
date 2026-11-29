@@ -424,4 +424,60 @@ cur = __import__("ghazni_scope").__version__
 check("release notes: this version has its section in CHANGELOG.md (a release needs it)",
       bool(notes(cur, open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read())), cur)
 
+# ---- long recordings (recfile.py): a 10-minute file, indexed, and a window
+# of it read from the middle in the file's own time
+print("=== long recording: index and windows ===")
+from ghazni_scope.recfile import RecordingFile        # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from make_long_recording import make as long_recording  # noqa: E402
+with tempfile.TemporaryDirectory() as tmp:
+    lp = os.path.join(tmp, "long.gzscope")
+    long_recording(lp)
+    rf = RecordingFile(lp)
+    ov = rf.overview
+    check("long recording: indexed: 10 minutes, CPU per second (10 %, 40 % from 300 s), a place to start every few s",
+          rf.long and 599 < rf.duration < 600.1 and len(ov) == 600 and abs(ov[100] - 10) < 0.5 and abs(ov[350] - 40) < 0.5
+          and len(rf.checks) > 50, (rf.duration, ov[100], ov[350], len(rf.checks)))
+    w = rf.window(300.0, 400.0)
+    ws = w.snapshot()
+    segs = [x for x in ws["segments"] if x[1] in (0, 1)]
+    check("long recording: a window from the middle keeps the file's time, names, and only about that part",
+          segs and 296 <= min(x[2] for x in segs) <= 300 and 399.9 <= max(x[3] for x in segs) <= 401
+          and {v["name"] for v in ws["tasks"].values()} == {"a", "b"}
+          and any(x[1] == 1 for x in segs) and len(segs) < 3500,
+          (segs and (min(x[2] for x in segs), max(x[3] for x in segs)), len(segs)))
+
+    # through the tool: --replay of the long file, then /recinfo, /recwindow, /load
+    import socket, urllib.request, time as _t
+    so = socket.socket(); so.bind(("127.0.0.1", 0)); wport = so.getsockname()[1]; so.close()
+    tool = subprocess.Popen([sys.executable, "-m", "ghazni_scope", "--replay", lp, "--port", str(wport), "--quiet"], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    get = lambda path, data=None: _json.loads(urllib.request.urlopen(urllib.request.Request(
+        f"http://127.0.0.1:{wport}{path}", data=data, method="POST" if data is not None else "GET"), timeout=30).read())
+    try:
+        for _ in range(100):
+            try:
+                info = get("/recinfo")
+                if info.get("long"):
+                    break
+            except OSError:
+                pass
+            _t.sleep(0.1)
+        w = get("/recwindow?t=200", b"")
+        _t.sleep(0.3)
+        sn = get("/snapshot")
+        segs = [x for x in sn["segments"] if x[1] in (0, 1)]
+        up = get("/load", open(lp, "rb").read())
+        info2 = get("/recinfo")
+        back = get("/live", b"")
+        info3 = get("/recinfo")
+    finally:
+        tool.kill(); tool.wait()
+    check("long recording through the tool: /recinfo (whole length, overview, last window), /recwindow loads 142.5..257.5 s",
+          info.get("long") and len(info["overview"]) == 600 and abs(info["window"][0] - 485) < 1
+          and w.get("ok") and abs(w["window"][0] - 142.5) < 0.01 and segs and 138 <= min(x[2] for x in segs) <= 143
+          and 257 <= max(x[3] for x in segs) <= 259, (info.get("window"), w, segs and (min(x[2] for x in segs), max(x[3] for x in segs))))
+    check("long recording through the tool: opened in the page (/load, to disk), long; back to --replay's own file after",
+          up.get("ok") and up.get("long") and info2.get("long") and back.get("ok") and info3.get("long"), (up, info2.get("long"), info3.get("long")))
+
 sys.exit(1 if fails else 0)

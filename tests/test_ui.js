@@ -128,6 +128,37 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     // English: a browser that is not Korean gets English; nothing Korean anywhere,
     // text drawn on the canvases included
+    // a long recording (10 minutes, more than the 2 the page holds): the strip of the whole of it,
+    // a click loads the window around that time, in the file's own time
+    console.log('=== a long recording ===');
+    {
+      const os = require('os'), fs = require('fs');
+      const lp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'scope-')), 'long.gzscope');
+      require('child_process').execFileSync('python3', [path.join(ROOT, 'tests/make_long_recording.py'), lp]);
+      const lport = port + 1;
+      const lt = spawn(cmd, (installed ? [] : ['-m', 'ghazni_scope']).concat(['--replay', lp, '--port', String(lport), '--quiet']),
+                       { env, stdio: 'ignore' });
+      try {
+        const lpg = await browser.newPage({ viewport: { width: 1400, height: 850 }, locale: 'ko-KR' });
+        const lerr = []; lpg.on('pageerror', e => lerr.push(String(e)));
+        await sleep(1500); await lpg.goto(`http://127.0.0.1:${lport}/`);
+        await lpg.waitForFunction(() => typeof REC !== 'undefined' && REC && REC.long, null, { timeout: 30000 }).catch(() => {});
+        const before = await lpg.evaluate(() => ({ shown: getComputedStyle(document.getElementById('recbar')).display !== 'none',
+                                                   dur: REC && REC.duration, w: REC && REC.window }));
+        const box = await lpg.locator('#cRec').boundingBox();
+        await lpg.mouse.click(box.x + 10 + (box.width - 20) * 0.25, box.y + box.height / 2);   // ~150 s
+        await lpg.waitForFunction(() => D.now < 300 && D.segs.length > 100, null, { timeout: 30000 }).catch(() => {});
+        const after = await lpg.evaluate(() => ({ w: REC.window, t0: win.t0, t1: win.t1, now: D.now,
+                                                  first: D.segs.length ? D.segs[0][2] : null }));
+        check('long recording: the strip of the whole recording shows, the last part loaded first',
+          before.shown && before.dur > 599 && before.w && before.w[1] > 599, before);
+        check('long recording: a click on the strip loads that part (in the file\'s time), the view follows',
+          after.w && Math.abs(after.w[0] - 92.5) < 2 && after.t0 === after.w[0] && after.now < 215 && after.now > 200
+          && after.first !== null && after.first > 85 && !lerr.length, { after, lerr });
+        await lpg.close();
+      } finally { lt.kill(); }
+    }
+
     console.log('=== the page in English ===');
     const en = await browser.newPage({ viewport: { width: 1400, height: 850 }, locale: 'en-US' });
     const enErrors = [];

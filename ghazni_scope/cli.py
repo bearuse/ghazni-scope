@@ -33,7 +33,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
 from .protocol import Splitter, parse
-from .model import Model
+from .model import Model, KEEP_S
+# a window of a long recording: a little under what the model keeps (reading stops a
+# frame past the window's end, and the model then trims to its last KEEP_S)
+WINDOW_S = KEEP_S - 5
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -170,25 +173,44 @@ class Link:
 class Capture:
     """The raw stream as received (console text and frames, UDP datagrams
     too), for 'save recording' in the browser and --record. The same format
-    --replay reads. Stops growing at CAPTURE_MAX (and says so)."""
-    MAX = 256 << 20
+    --replay reads. Kept in a temporary file on disk (not in memory); stops
+    growing at MAX (and says so)."""
+    MAX = 8 << 30
 
     def __init__(self, path=None):
-        self.buf, self.full, self.lock = bytearray(), False, threading.Lock()
+        import tempfile
+        self.full, self.lock, self.size = False, threading.Lock(), 0
         self.file = open(path, "wb") if path else None
+        self.spool = tempfile.TemporaryFile(prefix="ghazni-scope-")
 
     def add(self, d):
         with self.lock:
             if self.file:
                 self.file.write(d)
-            if len(self.buf) + len(d) <= self.MAX:
-                self.buf += d
+            if self.size + len(d) <= self.MAX:
+                self.spool.write(d)
+                self.size += len(d)
             else:
                 self.full = True
 
-    def bytes(self):
+    def chunks(self, n=1 << 20):
+        """What was captured so far, piece by piece (for a download)."""
         with self.lock:
-            return bytes(self.buf)
+            self.spool.flush()
+            size = self.size
+        sent = 0
+        while sent < size:
+            with self.lock:
+                self.spool.seek(sent)
+                d = self.spool.read(min(n, size - sent))
+                self.spool.seek(0, 2)
+            if not d:
+                break
+            sent += len(d)
+            yield d
+
+    def bytes(self):
+        return b"".join(self.chunks())
 
     def close(self):
         with self.lock:
@@ -325,6 +347,22 @@ class Handler(BaseHTTPRequestHandler):
     gen = 0                             # changes when the view switches between live and a file
     source = "live"
     cmp = {}                            # the Compare view: side -> {"name", "metrics", "model"}
+    rec = rec_window = None             # a long recording shown a window at a time (recfile.py)
+    replay_rec = replay_window = None   # --replay's file, when it is long
+    _rec_tmp = None                     # an opened (uploaded) file: removed when another replaces it
+
+    @classmethod
+    def set_rec(cls, rec, window):
+        old = cls._rec_tmp
+        if old and (rec is None or rec.path != old):
+            try:
+                os.unlink(old)
+            except OSError:
+                pass
+            cls._rec_tmp = None
+        if rec is not None and rec is not cls.replay_rec:
+            cls._rec_tmp = rec.path
+        cls.rec, cls.rec_window = rec, window
 
     def log_message(self, *a):
         pass
@@ -368,13 +406,24 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif self.path == "/recording":
-            body = Handler.capture.bytes() if Handler.capture else b""
+            cap = Handler.capture
+            size = cap.size if cap else 0
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", "attachment; filename=ghazni-scope.gzscope")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(size))
             self.end_headers()
-            self.wfile.write(body)
+            sent = 0
+            for d in (cap.chunks() if cap else ()):
+                d = d[:size - sent]                 # what was there when the download began
+                self.wfile.write(d)
+                sent += len(d)
+                if sent >= size:
+                    break
+        elif self.path == "/recinfo":               # a long recording: its overview, the window shown
+            rec = Handler.rec
+            out = rec.info(Handler.rec_window) if rec else {"long": False}
+            self._send(200, "application/json", json.dumps(out).encode())
         elif self.path == "/source":
             full = bool(Handler.capture and Handler.capture.full)
             self._send(200, "application/json", json.dumps({"source": Handler.source, "capture_full": full}).encode())
@@ -424,15 +473,48 @@ class Handler(BaseHTTPRequestHandler):
                 self.link.write(cmd.encode() + b"\r")
             self._send(200, "text/plain", b"ok")
         elif self.path == "/load":                  # view a saved recording instead of the target
+            import tempfile
+            from .recfile import RecordingFile
             n = int(self.headers.get("Content-Length", 0))
             name = urllib.parse.unquote(self.headers.get("X-File-Name", "recording"))
+            tmp = tempfile.NamedTemporaryFile(prefix="ghazni-scope-open-", suffix=".gzscope", delete=False)
+            left = n                                # to disk piece by piece: any size
+            while left > 0:
+                d = self.rfile.read(min(left, 1 << 20))
+                if not d:
+                    break
+                tmp.write(d)
+                left -= len(d)
+            tmp.close()
+            rec = RecordingFile(tmp.name)
             # the live view's trigger conditions are checked over the file as well
-            m = load_recording(self.rfile.read(n), [t["text"] for t in Handler.live.triggers])
+            t1 = rec.duration
+            m = rec.window(max(0.0, t1 - WINDOW_S), t1 + 1, [t["text"] for t in Handler.live.triggers])
             if not m.tasks:
+                os.unlink(tmp.name)
                 self._send(400, "application/json", json.dumps({"ok": False, "error": "not a Scope recording (no hello frame)"}).encode())
                 return
+            Handler.set_rec(rec if rec.long else None, [max(0.0, t1 - WINDOW_S), t1])
+            if not rec.long:                        # all of it is in the model: the file is not needed
+                os.unlink(tmp.name)
             Handler.model, Handler.source, Handler.gen = m, "file:" + name, Handler.gen + 1
-            self._send(200, "application/json", json.dumps({"ok": True, "events": m.events_total, "seconds": round(m.now, 3)}).encode())
+            self._send(200, "application/json", json.dumps({"ok": True, "events": rec.events, "seconds": round(t1, 3),
+                                                            "long": rec.long}).encode())
+        elif self.path.startswith("/recwindow"):    # another part of a long recording
+            rec = Handler.rec
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                t = float(q.get("t", [""])[0])
+            except ValueError:
+                t = None
+            if not rec or t is None:
+                self._send(400, "application/json", b'{"ok": false, "error": "no long recording open"}')
+                return
+            t0 = min(max(0.0, t - WINDOW_S / 2), max(0.0, rec.duration - WINDOW_S))
+            m = rec.window(t0, t0 + WINDOW_S, [x["text"] for x in Handler.live.triggers])
+            Handler.rec_window = [t0, min(rec.duration, t0 + WINDOW_S)]
+            Handler.model, Handler.gen = m, Handler.gen + 1
+            self._send(200, "application/json", json.dumps({"ok": True, "window": Handler.rec_window}).encode())
         elif self.path.startswith("/compare"):      # the Compare view: set a side, show one, clear
             from .compare import metrics
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -479,6 +561,7 @@ class Handler(BaseHTTPRequestHandler):
             Handler.model, Handler.source, Handler.gen = m, "file:snapshot " + req.get("gdb", ""), Handler.gen + 1
             self._send(200, "application/json", json.dumps({"ok": True, **info}).encode())
         elif self.path == "/live":
+            Handler.set_rec(Handler.replay_rec, Handler.replay_window)    # --replay's own file, if any
             Handler.model, Handler.source, Handler.gen = Handler.live, "live", Handler.gen + 1
             self._send(200, "application/json", b'{"ok": true}')
         elif self.path in ("/trigger", "/trigger/del"):
@@ -741,6 +824,15 @@ def run(a, model, qemu):
         return 3 if failed else 0
 
     Handler.model, Handler.link, Handler.live, Handler.capture = model, link, model, state["capture"]
+    if a.replay and a.check is None:    # a long recording: shown a window at a time (recfile.py);
+        def index(path):                # indexed alongside (a big file takes a while)
+            from .recfile import RecordingFile
+            rec = RecordingFile(path)
+            if rec.long:
+                Handler.replay_rec, Handler.replay_window = rec, [rec.duration - WINDOW_S, rec.duration]
+                if Handler.model is Handler.live:
+                    Handler.set_rec(rec, Handler.replay_window)
+        threading.Thread(target=index, args=(a.replay,), daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"ghazni scope: open http://localhost:{a.port}", file=sys.stderr, flush=True)
     try:

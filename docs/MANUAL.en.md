@@ -486,7 +486,7 @@ Find the high parts in the CPU Load Graph, look at one in the Trace View, then a
 
 | To | Do |
 |---|---|
-| keep what came so far in a file | the `Save recording` button (`.gzscope`, up to 256 MB) or `--record raw.bin` |
+| keep what came so far in a file | the `Save recording` button (`.gzscope`, up to 8 GB, kept on disk) or `--record raw.bin` |
 | look at it again | the `Open recording` button, or `ghazni-scope --replay file` |
 | a table in a spreadsheet | each view's `CSV` button (with a BOM, so non-ASCII text survives) |
 | another tool | `Export` (Perfetto JSON) → open in <https://ui.perfetto.dev>; or `--perfetto out.json` |
@@ -607,6 +607,18 @@ worse by more than 20 %: 1
 - Exit codes: 0 alike or better, 3 worse (`--max-regress`), 2 a file could not be read.
 
 > **Note**: a maximum changes with a single spike. FreeRTOS on Linux (the POSIX demo) can differ a lot between two runs of the same program, as above, because of Linux's scheduler. Compare on a real board or in QEMU, over a long enough time (tens of seconds). Averages are steadier.
+
+### 8.4 Long recordings (minutes, hours)
+
+To save memory the page holds **the last 2 minutes**. Longer recordings can still be looked at.
+
+![A long recording](../screenshots/20-long-recording.png)
+
+- **Saving**: the bytes received are kept in a temporary file on disk, not in memory. `Save recording` downloads all of it, from the start until now (up to 8 GB). The tool's memory does not grow however long it runs.
+- **Opening**: a recording longer than 2 minutes (`Open recording` or `--replay`) gets one more strip above the overview: **the whole recording**, its CPU use second by second, with the part loaded now (about 2 minutes) in a yellow box. **Click the strip to load the 2 minutes around that time.** Every view shows that part, with times counted from the start of the recording.
+- At first the last 2 minutes are shown.
+- When opening, the tool reads the file once to index it (about 250,000 events a second: a little over 5 s for 10 minutes, 20 MB); loading a part then takes about a second.
+- `--check`, `--fail-on` and `--compare` look at the **whole** file, as before (whatever part is shown).
 
 ---
 

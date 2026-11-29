@@ -58,7 +58,9 @@ def metrics(m):
         isrs[name] = {"per_s": n / dur, "isr_avg_us": tot / n * 1e6 if n else 0.0, "isr_max_us": mx * 1e6}
     names = s["objects"].get("notifications", [])
     objs = collections.defaultdict(lambda: {"signals_per_s": 0.0, "takes_per_s": 0.0})
-    for e in m.events:
+    with m.lock:                            # a live model keeps changing: a copy under its lock
+        evs = list(m.events)
+    for e in evs:
         if e[1] in ("signal", "take") and e[4] < len(names):
             objs[names[e[4]]]["signals_per_s" if e[1] == "signal" else "takes_per_s"] += 1 / dur
     c = s["counters"]
