@@ -167,6 +167,7 @@ make demo
 | `make -C examples/esp-idf run` | ESP32, CPU 2개 (Espressif의 QEMU) | ESP-IDF 또는 Docker |
 | `make -C examples/esp-idf CHIP=esp32c3 run` | ESP32-C3, RISC-V, CPU 1개 (Espressif의 QEMU) | 위와 같음 |
 | `make -C examples/zephyr run` | Zephyr를 Linux 프로그램으로(native_sim) | Zephyr 소스(`ZEPHYR_BASE`), gcc, ninja |
+| `make -C examples/zephyr BOARD=qemu_cortex_m3 ZMODS=~/cmsis run` | Zephyr, Cortex-M3 (QEMU) | 위 + Zephyr SDK의 ARM 컴파일러, cmsis 모듈 ([ZEPHYR.md](ZEPHYR.md) 2절) |
 
 ---
 
@@ -538,7 +539,7 @@ make -C examples/freertos-mps2 run-snapshot
 
 비행 기록기 모드로 빌드한 Cortex-M3 데모를 QEMU에서 돌립니다. 1.5초 뒤 `crasher` 태스크가 "about to crash"를 남기고 잘못된 명령을 실행해 HardFault로 멈춥니다. 3초 뒤 스냅숏을 읽으면, 화면의 맨 끝에 `crasher`로 전환된 것과 그 마지막 글이 보이고 그 뒤로는 아무것도 없습니다(인터럽트까지 막힘). 실제 보드에서 같은 일이 생기면 이렇게 "무엇이 마지막에 돌았나"를 봅니다.
 
-`tests/run_freertos.py mps2-snapshot`이 이 두 가지(도는 보드의 스냅숏, 멈춘 보드의 사후 분석)를 확인합니다. ESP32(CPU 2개)는 Espressif QEMU의 GDB 서버로 손으로 한 번 해 봤습니다(두 CPU의 링을 합쳐 읽음; 자동 시험은 아님). 실제 프로브(J-Link, ST-Link, ESP32의 OpenOCD)로는 아직 해 보지 않았습니다.
+`tests/run_freertos.py mps2-snapshot`이 이 두 가지(도는 보드의 스냅숏, 멈춘 보드의 사후 분석)를 확인합니다. ESP32(CPU 2개)는 Espressif QEMU의 GDB 서버로 손으로 한 번 해 봤습니다(두 CPU의 링을 합쳐 읽음; 자동 시험은 아님). Zephyr도 같은 명령으로 됩니다(비행 기록기는 `CONFIG_GHAZNI_SCOPE_SNAPSHOT=y`, `tests/run_freertos.py zephyr-m3`가 도는 보드의 스냅숏을 확인). 실제 프로브(J-Link, ST-Link, ESP32의 OpenOCD)로는 아직 해 보지 않았습니다.
 
 ### 8.3 두 기록 비교하기 (고치기 전과 후)
 

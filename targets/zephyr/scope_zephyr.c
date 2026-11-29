@@ -14,11 +14,13 @@
  *
  * MIT License - see LICENSE. */
 #include <stdarg.h>
+#include <stddef.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/sys/sys_heap.h>
 #include <ksched.h>
 #include <wait_q.h>
 #include "scope_zephyr.h"
@@ -50,7 +52,8 @@ static uint32_t cyc_last;
 #endif
 
 /* ---- the clock: the hardware cycle counter, made 64 bits if it is not */
-static uint64_t now_cycles(void)                /* under the lock */
+static uint64_t now_cycles(void)                /* under the lock, always: a 32-bit counter is
+						   widened by its last value */
 {
 #ifdef CONFIG_TIMER_HAS_64BIT_CYCLE_COUNTER
 	return k_cycle_get_64();
@@ -63,27 +66,72 @@ static uint64_t now_cycles(void)                /* under the lock */
 #endif
 }
 
+/* interrupts Zephyr does not report (Cortex-M's SysTick is called straight
+ * from the vector table, without the tracing hooks): when one gives or takes
+ * something, the recorder opens it itself (irq_mark), and closes it at the
+ * time of its last event once anything outside it (or a switch) comes */
+static uint8_t synth_open[CONFIG_MP_MAX_NUM_CPUS], synth_task[CONFIG_MP_MAX_NUM_CPUS];
+static uint16_t synth_irq[CONFIG_MP_MAX_NUM_CPUS];
+static uint64_t synth_last[CONFIG_MP_MAX_NUM_CPUS];
+
+static void put_raw(uint8_t c, uint64_t tick, uint8_t type, uint8_t a, uint8_t b, uint32_t arg)
+{
+	if (r_head - r_tail >= RING_N) {
+#ifdef CONFIG_GHAZNI_SCOPE_SNAPSHOT
+		r_tail = r_head - RING_N + 1;       /* flight recorder: the oldest goes */
+#else
+		r_lost++;
+		return;
+#endif
+	}
+	struct scope_ev *e = &ring[r_head % RING_N];
+	e->tick = tick;
+	e->type = type;
+	e->cpu = c;
+	e->a = a;
+	e->b = b;
+	e->arg = arg;
+	r_head++;
+}
+
 static void put(uint8_t type, uint8_t a, uint8_t b, uint32_t arg)
 {
 	k_spinlock_key_t key = k_spin_lock(&lock);
-	if (r_head - r_tail >= RING_N) {
-		r_lost++;
-	} else {
-		struct scope_ev *e = &ring[r_head % RING_N];
-		e->tick = now_cycles();
-		e->type = type;
-		e->cpu = CPU();
-		e->a = a;
-		e->b = b;
-		e->arg = arg;
-		r_head++;
+	uint8_t c = CPU();
+	uint64_t now = now_cycles();
+	bool isr = k_is_in_isr();
+	if (synth_open[c] && (!isr || type == TEV_SWITCH)) {
+		put_raw(c, synth_last[c], TEV_IRQ_END, synth_task[c], 0, synth_irq[c]);
+		synth_open[c] = 0;
 	}
+	put_raw(c, now, type, a, b, arg);
+	if (isr && synth_open[c])
+		synth_last[c] = now;
+	k_spin_unlock(&lock, key);
+}
+
+static uint16_t irq_now(void);
+static uint8_t out_task[CONFIG_MP_MAX_NUM_CPUS];
+static uint8_t irq_depth[CONFIG_MP_MAX_NUM_CPUS];
+
+static void irq_mark(void)
+{
+	uint8_t c = CPU();
+	if (!k_is_in_isr() || irq_depth[c] || synth_open[c])
+		return;
+	k_spinlock_key_t key = k_spin_lock(&lock);
+	synth_irq[c] = irq_now();
+	synth_task[c] = out_task[c];
+	synth_last[c] = now_cycles();
+	put_raw(c, synth_last[c], TEV_IRQ, synth_task[c], 0, synth_irq[c]);
+	synth_open[c] = 1;
 	k_spin_unlock(&lock, key);
 }
 
 /* ---- threads: found by their address (a short table) */
 struct thread_rec {
 	struct k_thread *t;
+	char name[16];                      /* a copy, for a debugger's snapshot (scope_snap) */
 	uint8_t prio, base, state, exited;
 	uint8_t put_wait;                   /* blocked in k_msgq_put: the put is done later */
 	uint64_t run, from;
@@ -113,6 +161,9 @@ static uint8_t tid(struct k_thread *t)
 		r->t = t;
 		r->prio = r->base = PRIO(t->base.prio);
 		r->state = SCOPE_ST_READY;
+		const char *nm = k_thread_name_get(t);
+		if (nm)
+			strncpy(r->name, nm, sizeof r->name - 1);
 		id = nthreads++;
 		names_dirty = 1;
 	}
@@ -127,7 +178,7 @@ static uint8_t me(void)
 
 /* ---- objects: semaphores, mutexes, message queues, by address; named by
  * scope_name_object, or "sem3", "mtx1", "q0" */
-static struct { const void *p; char name[16]; uint8_t kind; } objs[MAX_O];
+static struct { const void *p; char name[16]; uint8_t kind; uint16_t count; } objs[MAX_O];
 static uint8_t nobjs;
 
 static uint8_t oid(const void *p, int kind)
@@ -141,10 +192,10 @@ static uint8_t oid(const void *p, int kind)
 		if (objs[i].p == p)
 			id = i;
 	if (id == SCOPE_NONE && nobjs < MAX_O) {
-		static const char *const pre[] = { "ev", "mtx", "sem", "q" };
+		static const char *const pre[] = { "ev", "mtx", "sem", "q", "evt" };
 		objs[nobjs].p = p;
 		objs[nobjs].kind = (uint8_t)kind;
-		snprintk(objs[nobjs].name, sizeof objs[nobjs].name, "%s%u", pre[kind & 3], nobjs);
+		snprintk(objs[nobjs].name, sizeof objs[nobjs].name, "%s%u", pre[kind <= 4 ? kind : 0], nobjs);
 		id = nobjs++;
 		objs_dirty = 1;
 	}
@@ -181,7 +232,6 @@ static uint8_t obj(const void *p, int kind)
 /* ---- why the running thread is about to stop: set by the blocking hooks,
  * used when it is switched out */
 static struct { uint8_t task, state, kind, obj; } pending[CONFIG_MP_MAX_NUM_CPUS];
-static uint8_t out_task[CONFIG_MP_MAX_NUM_CPUS];
 
 void scope_z_block(const void *o, int kind, int state)
 {
@@ -197,15 +247,19 @@ void scope_z_block(const void *o, int kind, int state)
 void scope_z_signal(const void *o, int kind, unsigned after)
 {
 	uint8_t id = obj(o, kind);
-	if (id != SCOPE_NONE)
+	if (id != SCOPE_NONE) {
+		irq_mark();
 		put(TEV_SIGNAL, me(), id, after);
+	}
 }
 
 void scope_z_take(const void *o, int kind, unsigned left)
 {
 	uint8_t id = obj(o, kind);
-	if (id != SCOPE_NONE)
+	if (id != SCOPE_NONE) {
+		irq_mark();
 		put(TEV_TAKE, me(), id, left);
+	}
 }
 
 /* given before the waiter wakes (the viewer sees "signal, then wake"): the
@@ -241,9 +295,62 @@ void scope_z_msgq_put_done(struct k_msgq *q, int ret)
 	}
 }
 
+/* ---- the system heap: two events per operation (size, then address),
+ * back to back under the lock; the block's size from the heap itself */
+/* k_queue keeps no count: items put minus items taken, as seen here */
+void scope_z_queue(const void *q, int is_put)
+{
+	uint8_t id = obj(q, SCOPE_OBJ_QUEUE);
+	if (id == SCOPE_NONE)
+		return;
+	if (is_put)
+		objs[id].count++;
+	else if (objs[id].count)
+		objs[id].count--;
+	irq_mark();
+	put(is_put ? TEV_SIGNAL : TEV_TAKE, me(), id, objs[id].count);
+}
+
+static void heap_ev(int op, void *addr, size_t size)
+{
+	uint8_t who = me();
+	k_spinlock_key_t key = k_spin_lock(&lock);
+	uint8_t c = CPU();
+	uint64_t now = now_cycles();
+	put_raw(c, now, TEV_HEAP, who, (uint8_t)op, (uint32_t)size);
+	put_raw(c, now, TEV_HEAP, who, (uint8_t)op | HEAP_ADDR, (uint32_t)(uintptr_t)addr);
+	k_spin_unlock(&lock, key);
+}
+
+static size_t block_size(struct k_heap *heap, void *start)
+{
+	size_t n = sys_heap_usable_size(&heap->heap, start);
+	return n > sizeof(void *) ? n - sizeof(void *) : 0;
+}
+
+void scope_z_malloc(struct k_heap *heap, void *ret)
+{
+	if (ret)
+		heap_ev(HEAP_ALLOC, ret, block_size(heap, (char *)ret - sizeof(void *)));
+}
+
+void scope_z_free(struct k_heap *heap, void *heap_ref)
+{
+	heap_ev(HEAP_FREE, (char *)heap_ref + sizeof(void *), block_size(heap, heap_ref));
+}
+
 /* ---- the scheduler's hooks (CONFIG_TRACING_USER) */
 void sys_trace_thread_create_user(struct k_thread *t) { (void)tid(t); }
-void sys_trace_thread_name_set_user(struct k_thread *t) { names_dirty = 1; }
+void sys_trace_thread_name_set_user(struct k_thread *t)
+{
+	uint8_t id = tid(t);
+	const char *nm = k_thread_name_get(t);
+	if (id < nthreads && nm) {
+		memset(threads[id].name, 0, sizeof threads[id].name);
+		strncpy(threads[id].name, nm, sizeof threads[id].name - 1);
+	}
+	names_dirty = 1;
+}
 
 void sys_trace_thread_abort_user(struct k_thread *t)
 {
@@ -280,7 +387,9 @@ void sys_trace_thread_switched_in_user(void)
 	pending[c].task = SCOPE_NONE;
 	if (from == to)
 		return;
+	k_spinlock_key_t key = k_spin_lock(&lock);   /* the clock is read under the lock only */
 	uint64_t now = now_cycles();
+	k_spin_unlock(&lock, key);
 	if (from < nthreads) {
 		threads[from].run += now - threads[from].from;
 		threads[from].state = (uint8_t)(arg & 0xFF);
@@ -341,7 +450,6 @@ static uint16_t irq_now(void)
 }
 
 static uint16_t irq_stack[CONFIG_MP_MAX_NUM_CPUS][4];
-static uint8_t irq_depth[CONFIG_MP_MAX_NUM_CPUS];
 
 void sys_trace_isr_enter_user(void)
 {
@@ -363,7 +471,8 @@ void sys_trace_isr_exit_user(void)
 }
 
 /* ---- user events */
-static struct { uint16_t id; char name[14]; } irqs[MAX_IRQS];
+struct irq_rec { uint16_t id; char name[14]; };
+static struct irq_rec irqs[MAX_IRQS];
 static uint8_t nirqs;
 
 void scope_isr_name(uint8_t irq, const char *name)
@@ -497,7 +606,7 @@ static void send_stats(void)
 	send(frame, 16 + nthreads * (unsigned)sizeof(struct scope_task));
 }
 
-static void writer(void *p1, void *p2, void *p3)
+__attribute__((unused)) static void writer(void *p1, void *p2, void *p3)   /* none in a flight recorder */
 {
 	uint64_t seq = 0;
 	uint32_t lost_sent = 0;
@@ -532,13 +641,41 @@ static void writer(void *p1, void *p2, void *p3)
 	}
 }
 
+#ifndef CONFIG_GHAZNI_SCOPE_SNAPSHOT            /* flight recorder: nothing is sent */
 K_THREAD_DEFINE(scope_tracer, 2048, writer, NULL, NULL, NULL, CONFIG_GHAZNI_SCOPE_PRIORITY, 0, 0);
+#endif
+
+/* ---- snapshot: what a debugger reads to see the last events without the
+ * stream (ghazni-scope --snapshot-gdb; the same block as the FreeRTOS
+ * recorder's). The ring keeps what it sent until it wraps. One ring for
+ * all CPUs: flags bit 1, and the CPU count in r1. */
+#define P_(x) ((uintptr_t)(x))
+struct scope_snap_desc {
+	char magic[8];
+	uint8_t ver, ptr_size, ncores, os;
+	uint32_t ring_n;
+	uint64_t hz;
+	uint16_t task_size, task_name, task_prio, task_base, obj_size, obj_name, obj_kind,
+		 irq_size, irq_name, flags, r1, r2;
+	uintptr_t ring, head, tail, lost, tasks, ntasks, objs, nobjs, irqs, nirqs;
+};
+__attribute__((used)) struct scope_snap_desc scope_snap = {
+	{ 'G', 'Z', 'S', 'N', 'A', 'P', 0, 1 }, 1, sizeof(void *), 1, SCOPE_OS_ZEPHYR,
+	RING_N, 0,
+	sizeof(struct thread_rec), offsetof(struct thread_rec, name), offsetof(struct thread_rec, prio),
+	offsetof(struct thread_rec, base), sizeof(objs[0]), offsetof(__typeof__(objs[0]), name),
+	offsetof(__typeof__(objs[0]), kind), sizeof(struct irq_rec), offsetof(struct irq_rec, name),
+	2 | (IS_ENABLED(CONFIG_GHAZNI_SCOPE_SNAPSHOT) ? 1 : 0), CONFIG_MP_MAX_NUM_CPUS, 0,
+	P_(ring), P_(&r_head), P_(&r_tail), P_(&r_lost), P_(threads), P_(&nthreads), P_(objs), P_(&nobjs),
+	P_(irqs), P_(&nirqs),
+};
 
 static int scope_start(void)
 {
 	k_spinlock_key_t key = k_spin_lock(&lock);
 	t_start = now_cycles();
 	k_spin_unlock(&lock, key);
+	scope_snap.hz = sys_clock_hw_cycles_per_sec();
 	for (int c = 0; c < CONFIG_MP_MAX_NUM_CPUS; c++) {
 		pending[c].task = SCOPE_NONE;
 		out_task[c] = SCOPE_NONE;

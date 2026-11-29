@@ -1,5 +1,19 @@
 # 변경 이력
 
+## 0.11.0
+
+**Zephyr 보강** ([docs/ZEPHYR.md](docs/ZEPHYR.md))
+- Cortex-M3(QEMU): `make -C examples/zephyr BOARD=qemu_cortex_m3 ZMODS=…/cmsis run`. 시험 `zephyr-m3`(실제로 쓴 CPU 시간, SysTick, 스냅숏)과 CI 작업(Zephyr SDK의 ARM 컴파일러)
+- 힙: `k_malloc`·`k_calloc`·`k_aligned_alloc`·`k_free`(시스템 힙) → Memory Heap
+- `k_event`(이벤트 그룹: 비트 보냄·기다림), `k_fifo`·`k_lifo`·`k_queue`(큐: 넣기·꺼내기, 기록기가 센 개수)
+- 스냅숏(`--snapshot-gdb`)과 비행 기록기(`CONFIG_GHAZNI_SCOPE_SNAPSHOT=y`). 스레드 이름의 사본을 기록기 표에. 스냅숏 블록에 "CPU 모두가 링 하나" 표시
+- SysTick처럼 Zephyr가 알려 주지 않는 인터럽트: 그 안에서 무언가를 주면 기록기가 인터럽트를 스스로 표시
+- 예제: worker(`k_event` `flags`를 기다림) → `k_fifo` `jobs` → printer, consumer의 `k_malloc`, 틱 1 ms(모든 보드)
+
+**고친 것**
+- Zephyr: 32비트 사이클 카운터를 넓힐 때 잠금 밖에서 읽는 곳이 있어, 인터럽트가 끼면 한 바퀴(Cortex-M3에서 358초) 건너뛴 것으로 보였음
+- Zephyr 예제: `-DZEPHYR_EXTRA_MODULES=…`를 주면 우리 모듈이 빠지던 것(명령줄 값이 이기므로 그쪽에도 더함). 보드마다 빌드 폴더
+
 ## 0.10.0
 
 **Zephyr** ([docs/ZEPHYR.md](docs/ZEPHYR.md))
