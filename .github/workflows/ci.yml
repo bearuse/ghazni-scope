@@ -72,16 +72,24 @@ jobs:
   # packages, the host's gcc; no cross toolchain
   zephyr:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # the oldest supported and the newest (hooks, heap paths and the pipe changed between)
+        zephyr: [v4.0.0, v4.5.0]
+    name: zephyr (${{ matrix.zephyr }})
     steps:
       - uses: actions/checkout@v4
       - name: tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build device-tree-compiler
-      - name: Zephyr v4.0.0 and its Python packages
+      - name: Zephyr ${{ matrix.zephyr }} and its Python packages
         run: |
-          git clone -q --depth 1 --branch v4.0.0 https://github.com/zephyrproject-rtos/zephyr "$RUNNER_TEMP/zephyr"
+          git clone -q --depth 1 --branch ${{ matrix.zephyr }} https://github.com/zephyrproject-rtos/zephyr "$RUNNER_TEMP/zephyr"
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q -r "$RUNNER_TEMP/zephyr/scripts/requirements-base.txt"
       - name: Zephyr demo built for native_sim, run, read by the tool
+        env:
+          ZEPHYR_TOOLCHAIN_VARIANT: host        # native_sim: the computer's own gcc, no SDK
         run: |
           . "$RUNNER_TEMP/venv/bin/activate"
           ZEPHYR_BASE="$RUNNER_TEMP/zephyr" python3 tests/run_freertos.py zephyr
