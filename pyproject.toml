@@ -5,7 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ghazni-scope"
 dynamic = ["version"]
-description = "Live RTOS trace viewer in the browser (Ghazni, FreeRTOS)"
+description = "Live RTOS trace viewer in the browser: FreeRTOS, ESP-IDF, Zephyr, Ghazni"
+keywords = ["rtos", "trace", "freertos", "zephyr", "esp-idf", "embedded", "tracealyzer", "profiling"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Debuggers",
+    "Topic :: Software Development :: Embedded Systems",
+]
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.8"
@@ -19,6 +30,8 @@ ghazni-scope = "ghazni_scope.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/bearuse/ghazni-scope"
+Documentation = "https://github.com/bearuse/ghazni-scope/blob/main/docs/MANUAL.en.md"
+Changelog = "https://github.com/bearuse/ghazni-scope/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 packages = ["ghazni_scope"]
