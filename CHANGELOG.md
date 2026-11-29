@@ -1,5 +1,9 @@
 # 변경 이력
 
+## 다음 버전
+
+- 릴리스를 git 없이: GitHub의 Actions → release → Run workflow(`main`). 버전은 `__init__.py`의 것, 태그는 릴리스가 만듦([docs/RELEASE.md](docs/RELEASE.md))
+
 ## 0.14.1
 
 **웹 화면 속도** (ThreadX 예제, 초당 이벤트 약 9,000개, 도구가 20만 개를 들고 있을 때 잼)

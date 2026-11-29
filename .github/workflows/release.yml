@@ -3,6 +3,9 @@
 # host tests against it, and makes a GitHub Release with the changelog's
 # notes, the wheel and sdist, and both manual PDFs.
 #   git tag v0.12.1 && git push origin v0.12.1
+# Or without git (a phone): Actions, release, Run workflow on main. The version
+# is then the one in ghazni_scope/__init__.py, and the Release makes its tag
+# v<version> on that commit (refused if the tag is there already).
 # PyPI (optional): set the repository variable PYPI_PUBLISH to "true" after
 # adding this repository as a trusted publisher on pypi.org (no token):
 # project ghazni-scope, workflow release.yml, environment pypi.
@@ -10,18 +13,33 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - name: the tag is the package's version, and the changelog has its notes
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          tag="${GITHUB_REF_NAME#v}"
           ver=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('ghazni_scope/__init__.py').read()).group(1))")
-          test "$tag" = "$ver" || { echo "tag v$tag, but the package says $ver"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            test "${tag#v}" = "$ver" || { echo "tag $tag, but the package says $ver"; exit 1; }
+          else                                    # started by hand: main only, a new version only
+            test "$GITHUB_REF" = refs/heads/main || { echo "run it on main (not $GITHUB_REF)"; exit 1; }
+            tag="v$ver"
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+              echo "$tag is released already: raise the version in ghazni_scope/__init__.py first"; exit 1
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           python3 tools/release_notes.py "$ver" > notes.md
           cat notes.md
       - name: build (wheel, sdist)
@@ -54,8 +72,10 @@ jobs:
       - name: GitHub Release with the notes, the package and the manuals
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --title "Ghazni Scope ${GITHUB_REF_NAME#v}" --notes-file notes.md \
+          # started by hand, the tag does not exist yet: the Release makes it on this commit
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Ghazni Scope ${TAG#v}" --notes-file notes.md \
             dist/* docs/pdf/Ghazni-Scope-Manual.pdf docs/pdf/Ghazni-Scope-Manual.en.pdf
 
   pypi:
