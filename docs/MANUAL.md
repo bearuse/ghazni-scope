@@ -467,6 +467,40 @@ CPU Load Graph에서 높은 구간을 찾고, 그 구간을 Trace View로 본 �
 
 기록 파일을 동료에게 보내면 보드 없이도 똑같은 화면을 볼 수 있습니다. 기록을 열었을 때 지금 걸어 둔 트리거도 파일 전체에서 다시 확인합니다.
 
+### 8.1 CI에서 타이밍 시험으로 쓰기
+
+펌웨어를 고칠 때마다 "high의 응답이 5 ms를 넘지 않는다", "인터럽트 처리가 50 µs를 넘지 않는다"를 자동으로 확인할 수 있습니다. 브라우저 없이 `--check`로 정해진 시간만큼 받고, `--fail-on`의 조건이 한 번이라도 걸리면 **종료 코드 3**으로 끝납니다.
+
+```sh
+ghazni-scope --serial /dev/ttyUSB0 --baud 921600 --check 30 \
+    --fail-on "resp high >5ms" --fail-on "isr * >50us" --fail-on lost \
+    --junit scope-results.xml --json scope-summary.json
+```
+
+- 조건은 트리거와 같은 문법입니다([7.3절](#73-드물게-생기는-지연을-잡기-조건-트리거)). 그 밖에 `lost`: 이벤트가 하나라도 유실되면 실패(측정을 믿을 수 없으므로).
+- 출력에 조건마다 `pass` 또는 `FAIL`, 걸린 횟수, 처음 걸린 시각과 내용이 나옵니다.
+  ```
+    FAIL: resp consumer >5ms: 2 hits, first at 0.581759 s: consumer response time 76.009 ms
+    pass: isr * >1s: 0 hits
+    pass: lost: nothing lost
+  ```
+- 종료 코드: **0** 모두 통과, **1** 스트림이 오지 않음, **2** 조건을 잘못 씀, **3** 조건이 걸림.
+- `--junit 파일`: JUnit XML. GitHub Actions, GitLab, Jenkins가 시험 결과로 보여 줍니다(조건 하나 = 시험 하나).
+- `--json 파일`: 요약 전체(태스크별 통계, 인터럽트, 트리거 ...)를 JSON으로.
+- 저장한 기록에도 됩니다: `ghazni-scope --replay 기록.bin --check 0 --fail-on "resp high >5ms"`. 실보드에서 한 번 기록해 두고 조건만 바꿔 가며 확인할 때 씁니다.
+
+GitHub Actions 예 (QEMU에서 펌웨어를 돌리는 경우):
+
+```yaml
+- name: timing checks
+  run: |
+    pipx install git+https://github.com/bearuse/ghazni-scope
+    ghazni-scope --exec "qemu-system-arm -M mps2-an385 -display none -monitor none -serial stdio -kernel build/app.elf" \
+      --check 20 --fail-on "resp high >5ms" --fail-on lost --junit scope.xml
+```
+
+> 에뮬레이터(QEMU)의 시간은 실제 칩과 다르고 CI 서버가 바쁘면 더 흔들립니다. QEMU에서는 "가끔 수 배 늘어나도 넘지 않을" 넉넉한 한도로, 정확한 한도는 실보드에서 확인하세요.
+
 ---
 
 ## 9. 사용자 이벤트: 내 코드의 값과 상태 보기
@@ -542,7 +576,10 @@ ghazni-scope [연결 하나] [옵션 ...]
 | `--record 파일` | 받은 바이트를 그대로 저장 |
 | `--perfetto 파일.json` | 끝날 때 Perfetto 형식으로 저장 |
 | `--trigger "조건"` | 조건 트리거 (여러 번) |
-| `--check 초` | 브라우저 없이 그 시간만큼 받고 요약을 출력하고 끝냄 (`SCOPE_JSON=파일`을 주면 요약을 JSON으로). 자동 시험용 |
+| `--check 초` | 브라우저 없이 그 시간만큼 받고 요약을 출력하고 끝냄. 자동 시험용 (`--replay`와 함께면 `--check 0`: 파일 끝까지) |
+| `--fail-on "조건"` | `--check`와 함께: 이 일이 생기면 종료 코드 3 (트리거 문법, 또는 `lost`). 여러 번 ([8.1절](#81-ci에서-타이밍-시험으로-쓰기)) |
+| `--junit 파일` | `--check`와 함께: `--fail-on` 결과를 JUnit XML로 |
+| `--json 파일` | `--check`와 함께: 요약을 JSON으로 |
 | `--quiet` | 콘솔 글을 터미널에 찍지 않음 |
 | `--version` | 버전 |
 

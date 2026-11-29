@@ -153,6 +153,8 @@ The user manual is [docs/MANUAL.md](docs/MANUAL.md) (Korean).
 
 Costs on a Cortex-M3: about 8.7 KB of code and 39 KB of RAM (32 KB of it the event ring, `-DSCOPE_RING_EVENTS=512` makes it 8 KB). The detailed documents (`docs/`) are in Korean.
 
+In CI, `ghazni-scope ... --check 30 --fail-on "resp high >5ms" --fail-on lost --junit results.xml` exits with 3 when a timing condition is broken (see the manual, 8.1).
+
 `make test` runs the host unit tests and end-to-end checks on Linux and on a Cortex-M3 under QEMU; `make test-ui` opens every view in a browser (both languages).
 
 ## 라이선스
