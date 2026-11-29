@@ -22,6 +22,32 @@ EVENTS_KEPT = 200000
 
 KEEP_S = 120.0          # history kept for late browsers and export
 EVENTS_SENT = 60000     # raw events in one snapshot (the browser keeps its own history)
+# the time each kind of item is filed under (when it ended: lists are appended to
+# in that order, give or take a little between CPUs). A live delta reads a list
+# backwards from its end and stops this far before the cut, instead of going
+# through all of it (200,000 events) every 200 ms with the lock held
+DELTA_KEYS = {
+    "segments": lambda x: x[3], "ready": lambda x: x[2], "marks": lambda x: x[0],
+    "events": lambda x: x[0], "instances": lambda x: x[2], "users": lambda x: x[0],
+    "texts": lambda x: x[0], "states": lambda x: x[0], "heap": lambda x: x[0],
+    "isr": lambda x: x[0] + x[3], "prios": lambda x: x[0], "blocked": lambda x: x[2],
+    "holds": lambda x: x[3], "serves": lambda x: x[4], "semcount": lambda x: x[0],
+    "load": lambda x: x[0],
+}
+ORDER_SLACK_S = 1.0
+
+
+def recent(seq, name, cut):
+    """The items of a time-ordered list filed after `cut`, in their order."""
+    key, out = DELTA_KEYS[name], []
+    for x in reversed(seq):
+        k = key(x)
+        if k > cut:
+            out.append(x)
+        elif k < cut - ORDER_SLACK_S:
+            break
+    out.reverse()
+    return out
 
 
 # what each trigger measures (English; the page shows its own language from the kind)
@@ -573,13 +599,13 @@ class Model:
         """Everything (since=None) or only what ended after `since` seconds."""
         with self.lock:
             cut = -1e9 if since is None else since
-            segs = [s for s in self.segments if s[3] > cut]
+            segs = recent(self.segments, "segments", cut)
             # still running: open segments up to now
             open_segs = [(cpu, task, s, self.now) for cpu, (task, s) in self.running.items()]
-            rdy = [r for r in self.ready if r[2] > cut]
+            rdy = recent(self.ready, "ready", cut)
             open_rdy = [(task, s, self.now) for task, s in self.ready_since.items()]
-            marks = [m for m in self.marks if m[0] > cut]
-            loads = [(t, l) for t, l in self.load if t > cut]
+            marks = recent(self.marks, "marks", cut)
+            loads = [(t, l) for t, l in recent(self.load, "load", cut)]
             table = []
             for tid, info in sorted(self.tasks.items()):
                 p = self.per_task.get(tid)
@@ -617,26 +643,26 @@ class Model:
                 "connected": self.connected, "streaming": self.streaming,
                 "objects": self.objects,
                 "events": list(self.events)[-EVENTS_SENT:] if since is None
-                else [e for e in self.events if e[0] > cut][-EVENTS_SENT:],
-                "instances": [i for i in self.instances if i[2] > cut][-20000:],
+                else recent(self.events, "events", cut)[-EVENTS_SENT:],
+                "instances": recent(self.instances, "instances", cut)[-20000:],
                 "comm": [[s, k, d, n] for (s, k, d), n in self.comm.items()],
-                "users": [u for u in self.users if u[0] > cut],
-                "texts": [x for x in self.texts if x[0] > cut],
-                "states": [x for x in self.states if x[0] > cut],
-                "heap": [x for x in self.heap if x[0] > cut][-20000:],
+                "users": recent(self.users, "users", cut),
+                "texts": recent(self.texts, "texts", cut),
+                "states": recent(self.states, "states", cut),
+                "heap": recent(self.heap, "heap", cut)[-20000:],
                 "heap_now": {str(k): [v, self.heap_peak[k]] for k, v in self.heap_used.items()},
                 "heap_live": [[v[2], a, v[0], v[1]] for a, v in list(self.heap_live.items())[-500:]],
                 "heap_warn": list(self.heap_warn),
-                "isr": [x for x in self.isr if x[0] + x[3] > cut][-20000:],
+                "isr": recent(self.isr, "isr", cut)[-20000:],
                 "isr_stats": [[k, v[0], round(v[1], 9), round(v[2], 9)] for k, v in sorted(self.isr_stats.items())],
-                "prios": [x for x in self.prios if x[0] > cut],
-                "blocked": [x for x in self.blocked if x[2] > cut][-40000:],
+                "prios": recent(self.prios, "prios", cut),
+                "blocked": recent(self.blocked, "blocked", cut)[-40000:],
                 "open_blocked": [[k, v[0], self.now, v[1], v[2], v[3]] for k, v in self._block_open.items()],
-                "holds": [x for x in self.holds if x[3] > cut],
+                "holds": recent(self.holds, "holds", cut),
                 "open_holds": [[k, v[0], v[1], self.now] for k, v in self._hold_open.items()],
-                "serves": [x for x in self.serves if x[4] > cut][-20000:],
+                "serves": recent(self.serves, "serves", cut)[-20000:],
                 "open_serves": [[v[0], k, v[1], v[2], self.now] for k, v in self._serve_open.items()],
-                "semcount": [x for x in self.semcount if x[0] > cut],
+                "semcount": recent(self.semcount, "semcount", cut),
                 "triggers": [{"id": x["id"], "text": x["text"], "hits": x["hits"], "first": x.get("first")} for x in self.triggers],
                 "trig_hits": list(self.trig_hits)[-200:],
                 "scope": {"us": self.scope_us, "pct": round(self.scope_pct, 1),
