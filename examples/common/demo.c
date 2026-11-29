@@ -5,6 +5,9 @@
  *   counting semaphore "done"                     low gives, high takes
  *   controller -> event group "flags" -> worker   bits, a state machine
  *   interrupt "tick20" every 20 ms                gives "isr_sem" from the ISR (demo_isr)
+ *   software timer "tick100" (100 ms)             its callback notifies logger (task notification)
+ *   logger -> message buffer "log_mb" -> printer  one message each time
+ *   interrupt -> stream buffer "rx_sb" -> rx      4 bytes per interrupt, rx wakes at 8
  *
  * The platform calls demo_start() before vTaskStartScheduler() and
  * demo_isr() from an interrupt every 20 ms (POSIX: the tick hook,
@@ -16,12 +19,18 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/event_groups.h"
+#include "freertos/timers.h"
+#include "freertos/stream_buffer.h"
+#include "freertos/message_buffer.h"
 #else
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
 #include "semphr.h"
 #include "event_groups.h"
+#include "timers.h"
+#include "stream_buffer.h"
+#include "message_buffer.h"
 #endif
 #include "demo.h"
 #ifdef ESP_PLATFORM
@@ -38,6 +47,9 @@
 static QueueHandle_t samples;
 static SemaphoreHandle_t bus_lock, done, isr_sem;
 static EventGroupHandle_t flags;
+static TaskHandle_t logger_task;
+static MessageBufferHandle_t log_mb;
+static StreamBufferHandle_t rx_sb;
 
 static void spin_ms(TickType_t ms)          /* busy: uses the CPU (unlike a delay) */
 {
@@ -140,10 +152,56 @@ static void isr_handler(void *arg)
         xSemaphoreTake(isr_sem, portMAX_DELAY);
 }
 
+/* the software timer's callback (in the timer task): a little work, then
+   a task notification to logger */
+static void tick100(TimerHandle_t t)
+{
+    (void)t;
+    spin_ms(1);
+    xTaskNotifyGive(logger_task);
+}
+
+static void logger(void *arg)
+{
+    (void)arg;
+    for (unsigned n = 0;; n++) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        char msg[12] = "log #";
+        unsigned v = n % 1000, i = 5;
+        if (v >= 100) msg[i++] = (char)('0' + v / 100);
+        if (v >= 10) msg[i++] = (char)('0' + v / 10 % 10);
+        msg[i++] = (char)('0' + v % 10);
+        xMessageBufferSend(log_mb, msg, i, pdMS_TO_TICKS(10));
+    }
+}
+
+static void printer(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        char buf[16];
+        size_t n = xMessageBufferReceive(log_mb, buf, sizeof buf, portMAX_DELAY);
+        (void)n;
+    }
+}
+
+static void rx(void *arg)                   /* like a UART driver's reader */
+{
+    (void)arg;
+    for (;;) {
+        uint8_t buf[16];
+        xStreamBufferReceive(rx_sb, buf, sizeof buf, portMAX_DELAY);
+    }
+}
+
 void demo_isr(void)                        /* from an interrupt every 20 ms */
 {
     scope_isr_begin(1);
     BaseType_t woken = pdFALSE;
+    static uint32_t rx_bytes;
+    rx_bytes++;
+    if (rx_sb)
+        xStreamBufferSendFromISR(rx_sb, &rx_bytes, sizeof rx_bytes, &woken);   /* "received" 4 bytes */
     xSemaphoreGiveFromISR(isr_sem, &woken);
     scope_isr_end(1);
     portYIELD_FROM_ISR(woken);
@@ -163,6 +221,11 @@ void demo_start(void)
     vQueueAddToRegistry(isr_sem, "isr_sem");
     flags = xEventGroupCreate();
     scope_name_object(flags, "flags");
+    log_mb = xMessageBufferCreate(64);
+    scope_name_object(log_mb, "log_mb");
+    rx_sb = xStreamBufferCreate(64, 8);         /* the reader wakes at 8 bytes */
+    scope_name_object(rx_sb, "rx_sb");
+    xTimerStart(xTimerCreate("tick100", pdMS_TO_TICKS(100), pdTRUE, NULL, tick100), 0);
 
     xTaskCreate(producer, "producer", DEMO_STACK, NULL, 2, NULL);
     xTaskCreate(consumer, "consumer", DEMO_STACK, NULL, 3, NULL);
@@ -172,4 +235,7 @@ void demo_start(void)
     xTaskCreate(controller, "controller", DEMO_STACK, NULL, 2, NULL);
     xTaskCreate(worker, "worker", DEMO_STACK, NULL, 3, NULL);
     xTaskCreate(isr_handler, "isr_handler", DEMO_STACK, NULL, 6, NULL);
+    xTaskCreate(logger, "logger", DEMO_STACK, NULL, 3, &logger_task);
+    xTaskCreate(printer, "printer", DEMO_STACK, NULL, 2, NULL);
+    xTaskCreate(rx, "rx", DEMO_STACK, NULL, 4, NULL);
 }

@@ -1,6 +1,6 @@
 # FreeRTOS에 Ghazni Scope 붙이기
 
-이 문서는 여러분의 FreeRTOS 프로젝트에서 Ghazni Scope로 태스크·큐·세마포어·mutex·이벤트 그룹·인터럽트를 보는 방법을 처음부터 끝까지 설명합니다. 이 저장소의 두 예제(`examples/freertos-posix`, `examples/freertos-mps2`)가 아래 단계를 그대로 따르고 있으니, 막히면 예제를 열어 비교해 보세요.
+이 문서는 여러분의 FreeRTOS 프로젝트에서 Ghazni Scope로 태스크·큐·세마포어·mutex·이벤트 그룹·스트림/메시지 버퍼·태스크 알림·소프트웨어 타이머·인터럽트를 보는 방법을 처음부터 끝까지 설명합니다. 이 저장소의 두 예제(`examples/freertos-posix`, `examples/freertos-mps2`)가 아래 단계를 그대로 따르고 있으니, 막히면 예제를 열어 비교해 보세요.
 
 ## 1. 어떻게 동작하나
 
@@ -171,7 +171,16 @@ SemaphoreHandle_t bus_lock = xSemaphoreCreateMutex();
 vQueueAddToRegistry(bus_lock, "bus_lock");
 ```
 
-이벤트 그룹은 레지스트리가 없으므로 `scope_name_object(핸들, "이름")`을 씁니다. 이름을 주지 않으면 `q0`, `mtx1`, `sem2`, `grp4` 같은 기본 이름(종류 + 번호)이 붙습니다. 이름은 15자까지 보입니다.
+이벤트 그룹, 스트림 버퍼, 메시지 버퍼는 레지스트리가 없으므로 `scope_name_object(핸들, "이름")`을 씁니다. 이름을 주지 않으면 `q0`, `mtx1`, `sem2`, `grp4`, `sb7`, `mb8` 같은 기본 이름(종류 + 번호)이 붙습니다. 이름은 15자까지 보입니다.
+
+```c
+StreamBufferHandle_t rx_sb = xStreamBufferCreate(64, 8);
+scope_name_object(rx_sb, "rx_sb");
+```
+
+따로 할 일이 없는 것도 있습니다.
+- **소프트웨어 타이머**: `xTimerCreate`에 준 이름이 그대로 쓰입니다(`configUSE_TIMERS 1`이면 됨).
+- **태스크 알림**: 알림을 받은 태스크마다 객체가 하나씩 저절로 생기고, 이름은 그 태스크의 이름입니다(화면에는 `notify logger`처럼). 처음 알림을 받을 때 생기므로 알림을 쓰지 않는 태스크는 객체 표를 차지하지 않습니다.
 
 ### 3.7 사용자 이벤트 (선택)
 
@@ -210,19 +219,29 @@ ghazni-scope --serial /dev/ttyUSB0 --baud 921600     # Windows: --serial COM5
 | `xQueueReceive`, `xSemaphoreTake`에서 막힘 | switch arg: recv + 객체 | `recv samples`, `lock bus_lock`(mutex), `take isr_sem`(세마포어) |
 | `xQueueSend`에서 막힘(큐가 가득) | switch arg: send + 객체 | `send → samples` |
 | `xEventGroupWaitBits`, `xEventGroupSync`에서 막힘 | switch arg: wait + 객체 | `wait flags` |
-| `ulTaskNotifyTake`, `xTaskNotifyWait`에서 막힘 | switch arg: wait | `wait` |
+| `ulTaskNotifyTake`, `xTaskNotifyWait`에서 막힘 | switch arg: wait + 그 태스크의 알림 객체 | `notify wait` |
+| `xStreamBufferReceive`, `xMessageBufferReceive`에서 막힘(비어 있음) | switch arg: recv + 객체 | `recv rx_sb` |
+| `xStreamBufferSend`, `xMessageBufferSend`에서 막힘(가득) | switch arg: send + 객체 | `send → rx_sb` |
 | `vTaskDelay`, `xTaskDelayUntil` | switch arg: sleep | `sleep` |
 | `vTaskSuspend`, `vTaskDelete` | stopped, exited | |
 | 큐에 보냄, 세마포어·mutex 줌 (ISR 포함) | signal (큐: 보낸 뒤 쌓인 개수) | 깃발, 객체 열, 화살표(누가 누구를 깨웠나) |
 | 큐에서 받음, 세마포어 가져감, mutex 잡음 | take (남은 개수) | 객체 열(mutex는 잡은 구간 막대) |
 | 이벤트 그룹 비트 설정, 기다리던 비트를 받음 | signal(비트), take | |
+| 스트림·메시지 버퍼에 씀, 읽음 (ISR 포함) | signal, take (그 뒤 버퍼에 남은 바이트) | 객체 열에 바이트 수, "rx received from stream buffer rx_sb (0 bytes left)" |
+| 태스크 알림 보냄: `xTaskNotify`, `xTaskNotifyGive`, `…FromISR` | 받는 태스크의 알림 객체에 signal (보낸 뒤 알림 값) | "Tmr Svc notified logger (value 1)", 통신 흐름 |
+| 알림을 받음: `ulTaskNotifyTake`, `xTaskNotifyWait` | take (받은 값) | "logger got its notification" |
+| 소프트웨어 타이머 만료 | 타이머 객체에 signal (타이머 태스크가) | 타이머 열에 **콜백이 돈 구간** 막대 |
 | 타임아웃 | timeout | |
 | 우선순위 상속·되돌림, `vTaskPrioritySet` | prio | "low priority 1 → 5 (inherited)" |
 | `pvPortMalloc`, `vPortFree` (heap_1~5) | heap | Memory Heap |
 | 태스크 생성 | 이름, 우선순위, 스택 범위 | 열 이름, 통계 |
 | `scope_isr_begin/end` | irq, irqend | 인터럽트 열, 처리 시간 |
 
-기록하지 않는 것: 소프트웨어 타이머 콜백 하나하나(타이머 태스크의 실행 구간으로 보임), 스트림 버퍼·메시지 버퍼의 내용(그것을 기다리는 태스크는 `wait`으로 보임), 커널 안에서 쓴 시간(Ghazni와 달리 Statistics Report의 커널 시간 열은 `–`).
+**타이머 콜백의 길이**: FreeRTOS는 콜백을 부르기 직전에만 알려 줍니다(끝났다는 알림이 없음). 그래서 도구는 콜백이 "타이머 태스크가 다음 타이머를 부르거나, 다시 기다리러 들어갈 때"까지라고 봅니다. 콜백 도중 더 높은 우선순위 태스크가 끼어들면 그 시간도 콜백 막대에 들어갑니다(타이머 태스크 줄에서는 끊겨 보임).
+
+**스트림 버퍼와 알림**: 스트림·메시지 버퍼는 안에서 태스크 알림으로 기다리는 태스크를 깨웁니다. 그 알림은 버퍼의 것이라 따로 보이지 않습니다(버퍼에 쓴 것과 깨운 것만 보임). 인터럽트에서 버퍼에 쓰면 FreeRTOS가 깨우는 일을 먼저 하고 기록을 나중에 해서, 도구는 "그 태스크가 이 버퍼를 기다리고 있었다"로 누가 깨웠는지 압니다.
+
+기록하지 않는 것: 버퍼의 내용, 커널 안에서 쓴 시간(Ghazni와 달리 Statistics Report의 커널 시간 열은 `–`).
 
 ## 5. 비용
 
@@ -247,7 +266,7 @@ CFLAGS += -DSCOPE_RING_EVENTS=512        # 8 KB: tracer가 10 ms마다 비우므
 | `SCOPE_TASK_PRIO` | `tskIDLE_PRIORITY + 1` | tracer 우선순위 |
 | `SCOPE_TASK_STACK` | `configMINIMAL_STACK_SIZE * 4` | tracer 스택(워드) |
 | `SCOPE_MAX_TASKS` | 32 | 기록할 수 있는 태스크 수 |
-| `SCOPE_MAX_OBJECTS` | 32 | 큐·세마포어·mutex·이벤트 그룹 수 |
+| `SCOPE_MAX_OBJECTS` | 32 | 큐·세마포어·mutex·이벤트 그룹·버퍼·타이머·알림을 받는 태스크 수 |
 | `SCOPE_MAX_IRQS` | 8 | 이름 붙일 인터럽트 수 |
 
 **시간 부담.** 이벤트 하나를 기록하는 데 인터럽트를 막고 시각을 읽고 16바이트를 쓰는 정도(수십 사이클)가 듭니다. 보내는 일은 tracer가 합니다. QEMU Cortex-M3 예제(초당 이벤트 약 3800개, UART)에서 tracer는 CPU의 약 2.5 %를 썼습니다(화면 위쪽 **Scope 부하**). QEMU는 실제 칩의 속도를 흉내 내지 않으므로 실제 보드에서는 다를 수 있습니다. 화면의 Scope 부하가 여러분 보드에서 잰 실제 값입니다.
@@ -270,7 +289,7 @@ CFLAGS += -DSCOPE_RING_EVENTS=512        # 8 KB: tracer가 10 ms마다 비우므
 ## 7. 제한
 
 - 멀티코어: 이벤트 링을 CPU마다 두고 tracer가 시각순으로 합칩니다. ESP32(ESP-IDF, CPU 2개)에서 시험했습니다([ESP-IDF.md](ESP-IDF.md)). 일반 FreeRTOS V11의 SMP(`configNUMBER_OF_CORES` > 1, 예: RP2040)는 아직 시험하지 않았습니다. 시각(`scope_port_time`)은 모든 CPU에 하나인 시계여야 합니다.
-- FreeRTOS V10 이하는 시험하지 않았습니다(V10.4 이후라면 대부분 동작할 것으로 보지만 매크로 인자가 다른 것이 있습니다).
+- FreeRTOS 버전: 일반 FreeRTOS는 V11, ESP-IDF는 그 안의 V10.5.1에서 시험했습니다. V10.4보다 오래된 것(알림 배열이 없음)은 동작하지 않을 수 있습니다.
 - 기록기는 스트리밍만 합니다. "멈춘 뒤 마지막 N개를 꺼내 보기"(스냅숏) 방식은 없습니다.
 
 ## 8. 예제 살펴보기
@@ -284,6 +303,9 @@ CFLAGS += -DSCOPE_RING_EVENTS=512        # 8 KB: tracer가 10 ms마다 비우므
 | low (1) / mid (4) / high (5) | 500 ms마다: low가 mutex `bus_lock`을 잡고 30 ms 바쁨, 10 ms 뒤 high가 같은 mutex를 원함, 15 ms 뒤 mid가 50 ms 바쁨 | `lock bus_lock`, low의 우선순위 1 → 5 → 1(상속 덕분에 mid가 끼어들지 못함), 세마포어 `done` |
 | controller (2) / worker (3) | controller가 40 ms마다 상태 기계(IDLE → MEASURE → SEND)를 한 칸씩 돌고, SEND에서 이벤트 그룹 `flags`에 비트 0x3 설정. worker가 그 비트를 기다렸다가 2 ms 일함 | State Machines, `wait flags` |
 | isr_handler (6) | 20 ms마다 오는 인터럽트(`tick20`)가 주는 세마포어 `isr_sem`을 기다림 | 인터럽트 열, 처리 시간, `take isr_sem` |
+| 타이머 `tick100` (Tmr Svc, 5) | 100 ms마다 콜백이 1 ms쯤 일하고 `logger`에게 태스크 알림(`xTaskNotifyGive`) | 타이머 열의 콜백 막대, `notify logger` |
+| logger (3) / printer (2) | logger가 알림을 기다렸다가 메시지 버퍼 `log_mb`에 한 줄("log #12")을 보냄. printer가 받음 | `notify wait`, `recv log_mb`, 통신 흐름 |
+| rx (4) | 인터럽트가 올 때마다 스트림 버퍼 `rx_sb`에 4바이트(UART로 받은 것처럼). rx는 8바이트가 모이면 깨어남(트리거 수준 8): 인터럽트 두 번에 한 번 | `recv rx_sb`, 객체 열의 4 → 8 → 0 |
 
 - `examples/freertos-posix`: FreeRTOS를 Linux 프로세스로 돌립니다(공식 POSIX 포트). 인터럽트는 틱 훅으로 흉내 냅니다. 프레임은 표준 출력으로 나가고, `make run`이 `--exec`로 받습니다. 하드웨어 없이 Scope를 익히기에 좋습니다. 시간은 Linux의 시각이라 Linux 스케줄러 때문에 가끔 튑니다.
 - `examples/freertos-mps2`: Cortex-M3 보드(ARM MPS2 AN385)를 QEMU에서 돌립니다. UART0으로 내보내고(`-serial stdio`), 하드웨어 타이머 TIMER0 인터럽트가 20 ms마다 들어옵니다. 실제 보드로 옮길 때 바꿀 곳은 `port.c`(UART, 시각), `startup.c`(벡터 표), `mps2.ld`(메모리 배치)입니다.

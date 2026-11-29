@@ -235,7 +235,7 @@ svg text { font: 11px -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; }
       <div class="vbody scroll"><svg id="sDeps" width="100%"></svg></div>
     </section>
     <section class="view" id="v-comm">
-      <div class="vbar"><b>Communication Flow</b> <span>누가 어느 객체(큐·세마포어·mutex·이벤트 그룹, Ghazni의 endpoint·notification)에 보내거나 주고, 누가 받아 깨어났는지. 인터럽트 처리기에서 준 것은 인터럽트 이름으로 (기록 전체, 선 굵기 = 횟수)</span></div>
+      <div class="vbar"><b>Communication Flow</b> <span>누가 어느 객체(큐·세마포어·mutex·이벤트 그룹·스트림/메시지 버퍼·태스크 알림·소프트웨어 타이머, Ghazni의 endpoint·notification)에 보내거나 주고, 누가 받아 깨어났는지. 인터럽트 처리기에서 준 것은 인터럽트 이름으로 (기록 전체, 선 굵기 = 횟수)</span></div>
       <div class="vbody scroll"><svg id="sComm" width="100%"></svg></div>
     </section>
     <section class="view" id="v-obj">
@@ -321,8 +321,8 @@ const EN = {
     "Allocations before the scheduler starts or by the kernel (task stacks and queues, mostly) are large and constant and flatten the tasks' small ones. The tables still list them",
   "태스크 밖 할당은 그래프에서 빼기": "Leave allocations outside tasks out of the graph",
   "태스크가 누구를 깨우고 누구를 기다리나. 선 굵기 = 횟수": "Who wakes and who waits for whom. Line width = count",
-  "누가 어느 객체(큐·세마포어·mutex·이벤트 그룹, Ghazni의 endpoint·notification)에 보내거나 주고, 누가 받아 깨어났는지. 인터럽트 처리기에서 준 것은 인터럽트 이름으로 (기록 전체, 선 굵기 = 횟수)":
-    "Who sends to or gives which object (queue, semaphore, mutex, event group; Ghazni's endpoints and notifications) and who wakes up on it. From an interrupt handler: the interrupt's name (whole record, line width = count)",
+  "누가 어느 객체(큐·세마포어·mutex·이벤트 그룹·스트림/메시지 버퍼·태스크 알림·소프트웨어 타이머, Ghazni의 endpoint·notification)에 보내거나 주고, 누가 받아 깨어났는지. 인터럽트 처리기에서 준 것은 인터럽트 이름으로 (기록 전체, 선 굵기 = 횟수)":
+    "Who sends to or gives which object (queue, semaphore, mutex, event group, stream / message buffer, task notification, software timer; Ghazni's endpoints and notifications) and who wakes up on it. From an interrupt handler: the interrupt's name (whole record, line width = count)",
   "label = 메시지 레이블: 클라이언트가 보낸 요청 번호(서버가 요청 종류를 구분하는 값)": "label = message label: the request number a client sent (how the server tells requests apart)",
   "인스턴스 = 준비된 때부터 다시 막힐 때까지. 실행 시간 = 그 안의 CPU 시간, 응답 시간 = 처음부터 끝까지. CPU %: 평균 = 부팅 뒤 전체, 구간 = 보이는 구간(Trace View), 지금 = 최근 0.1초 (코어 하나 = 100 %). 커널 시간 = CPU 시간 가운데 커널이 그 태스크의 시스템 콜·폴트를 처리한 시간(Ghazni만; FreeRTOS는 –). PI 상속 = 우선순위를 물려받은 횟수":
     "Instance = from becoming ready until blocking again. Execution = CPU time within it, response = start to end. CPU %: average = since boot, window = visible window (Trace View), now = last 0.1 s (one core = 100 %). Kernel time = CPU time the kernel spent on the task's system calls and faults (Ghazni only; FreeRTOS: –). PI = times the priority was inherited",
@@ -336,7 +336,7 @@ const EN = {
     "resp|exec|lat <task|*> >5ms · isr <interrupt|*> >500us · user <channel> >1000 · state <machine> <state> · fault|throttle [task] · heap",
   "북마크": "Bookmarks", "(B: 추가, 클릭: 이동, 더블클릭: 이름)": "(B: add, click: go, double-click: rename)", "액터 (우선순위 순)": "Actors (by priority)",
   // texts the script builds ({0}, {1}: values)
-  "{0}가 잡고 있음": "held by {0}", "{0}가 {1}의 요청 처리": "{0} serving {1}'s request",
+  "{0}가 잡고 있음": "held by {0}", "{0}에서 콜백 실행": "callback running in {0}", "{0} 바이트": "{0} bytes", "개수 {0}": "count {0}", "{0}가 {1}의 요청 처리": "{0} serving {1}'s request",
   "+{0}개 더 (확대하면 보임)": "+{0} more (zoom in to see)", "이벤트가 너무 많아 레이블을 숨김 (확대하면 보임)": "Too many events: labels hidden (zoom in to see)",
   "스트림을 기다리는 중…": "Waiting for the stream…", "이 구간에 활동이 없는 태스크 {0}개 접음": "{0} task(s) with no activity here folded",
   "탐색: 클릭·끌기로 구간 이동 · 파랑 CPU 사용(idle 제외) · 빨강 throttle·폴트": "Navigator: click or drag to move · blue CPU use (idle excluded) · red throttle/fault",
@@ -416,6 +416,7 @@ let win = { t0: 0, t1: 0.2 };          // visible window (s)
 let span = 0.2;                         // live window length
 const $ = id => document.getElementById(id);
 
+const byWho = a => a === NONE ? "ISR" : tname(a);   // signal / take with nobody: from an interrupt
 function tname(id) {
   if (id === IDLE) return "idle";
   if (id === NONE) return "-";
@@ -423,6 +424,7 @@ function tname(id) {
 }
 function epName(i) { return D.objects.endpoints[i] || "ep" + i; }
 function ntfnKind(i) { return (D.objects.ntfn_kinds || [])[i] || "event"; }
+const isBuf = k => k === "stream buffer" || k === "message buffer";   // FreeRTOS: bytes waiting
 // what the page says about the API differs per system (hello byte [5])
 function osText() {
   if (LANG === "en") return D.os === "Ghazni" ? {
@@ -435,7 +437,7 @@ function osText() {
   } : {
     user: 'Tasks\' <code>scope_user(channel, value)</code> (values), <code>scope_printf</code> (text)',
     sm: 'Tasks\' <code>scope_state(machine, "STATE")</code>: when the state changed and how long it lasted',
-    deps: 'Who wakes whom: sending to a queue or giving a semaphore, mutex or event group woke a waiting task (sender → task woken). Line width = count',
+    deps: 'Who wakes whom: sending to a queue, stream or message buffer, giving a semaphore, mutex or event group, or a task notification woke a waiting task (sender → task woken). Line width = count',
     heap: '<code>pvPortMalloc</code> / <code>vPortFree</code>: use over time and blocks not freed yet. "(outside tasks)" = allocated before the scheduler started or in an interrupt',
     cmd: "Text to send to the target (the program's standard input, UART)",
     userEmpty: "(scope_user)", smEmpty: "(scope_state)", heapEmpty: "(pvPortMalloc)",
@@ -450,7 +452,7 @@ function osText() {
   } : {
     user: '태스크의 <code>scope_user(channel, value)</code>(값), <code>scope_printf</code>(글)',
     sm: '태스크의 <code>scope_state(machine, "STATE")</code>: 상태가 언제 바뀌었고 얼마나 머물렀는지',
-    deps: '태스크가 누구를 깨우나: 큐에 보내거나 세마포어·mutex·이벤트 그룹을 주어서 기다리던 태스크를 깨운 횟수(보낸 태스크 → 깨어난 태스크). 선 굵기 = 횟수',
+    deps: '태스크가 누구를 깨우나: 큐·스트림/메시지 버퍼에 보내거나, 세마포어·mutex·이벤트 그룹을 주거나, 태스크 알림을 보내서 기다리던 태스크를 깨운 횟수(보낸 태스크 → 깨어난 태스크). 선 굵기 = 횟수',
     heap: '<code>pvPortMalloc</code> / <code>vPortFree</code>: 사용량 변화와 아직 해제되지 않은 블록. "(태스크 밖)" = 스케줄러 시작 전이나 인터럽트에서 할당',
     cmd: "타깃으로 보낼 글 (프로그램의 표준 입력·UART)",
     userEmpty: "(scope_user)", smEmpty: "(scope_state)", heapEmpty: "(pvPortMalloc)",
@@ -464,13 +466,14 @@ const heapName = id => id === 0xFE ? T("(태스크 밖)") : tname(id);
 function objLabel(k, i) {               // "mutex pi_lock", "semaphore pi_done", "queue samples", "ep pong"
   if (k === "ep") return "ep " + epName(i);
   const kind = ntfnKind(i);
-  return (kind === "event" ? (D.os === "Ghazni" ? "ntfn" : "event") : kind) + " " + ntfnName(i);
+  return (kind === "event" ? (D.os === "Ghazni" ? "ntfn" : "notify") : kind) + " " + ntfnName(i);
 }
 // why a task is not running: TEV_SWITCH arg (state | what << 8 | object << 16)
 function blockText(st, kind, obj) {
   const what = kind === 1 ? epName(obj) : kind === 2 ? ntfnName(obj) : kind === 3 ? tname(obj) : "";
   if (kind === 2) { const k = ntfnKind(obj);
-    if (k === "queue") return (st === 3 ? "send → " : "recv ") + what;
+    if (k === "queue" || isBuf(k)) return (st === 3 ? "send → " : "recv ") + what;
+    if (k === "event" && D.os !== "Ghazni") return "notify wait";
     return (k === "mutex" ? "lock " : k === "semaphore" ? "take " : "wait ") + what; }
   if (kind === 3) return "reply ← " + what;
   if (kind === 1) return (st === 3 ? "send → " : "recv ") + what;
@@ -508,25 +511,30 @@ function evLabel(e) {                   // [t, kind, cpu, a, b, arg]
   const [, k, , a, b, arg] = e;
   switch (k) {
     case "switch": return `${tname(a)} → ${tname(b)}` + (arg ? ` (${blockText(arg & 255, (arg >> 8) & 255, (arg >> 16) & 255) || arg})` : "");
-    case "take": return ntfnKind(b) === "queue" ? `${tname(a)} received from ${ntfnName(b)} (${arg} left)`
-      : ntfnKind(b) === "event group" ? `${tname(a)} got bits 0x${arg.toString(16)} of ${ntfnName(b)}`
-      : `${tname(a)} took ${ntfnKind(b)} ${ntfnName(b)}` + (ntfnKind(b) === "semaphore" ? ` (count ${arg})` : "");
-    case "wake": return `${tname(a)} ready`;
-    case "irq": return irqName(arg) + (a !== NONE ? ` (during ${tname(a)})` : "");
+    case "take": return ntfnKind(b) === "queue" ? `${byWho(a)} received from ${ntfnName(b)} (${arg} left)`
+      : isBuf(ntfnKind(b)) ? `${byWho(a)} received from ${ntfnKind(b)} ${ntfnName(b)} (${arg} bytes left)`
+      : ntfnKind(b) === "event" && D.os !== "Ghazni" ? `${byWho(a)} got its notification (value ${arg})`
+      : ntfnKind(b) === "event group" ? `${byWho(a)} got bits 0x${arg.toString(16)} of ${ntfnName(b)}`
+      : `${byWho(a)} took ${ntfnKind(b)} ${ntfnName(b)}` + (ntfnKind(b) === "semaphore" ? ` (count ${arg})` : "");
+    case "wake": return `${byWho(a)} ready`;
+    case "irq": return irqName(arg) + (a !== NONE ? ` (during ${byWho(a)})` : "");
     case "irqend": return `${irqName(arg)} handled`;
-    case "prio": return `${tname(a)} priority ${arg} → ${b}` + (b > arg ? " (inherited)" : " (given back)");
-    case "timeout": return `${tname(a)}: timeout`;
-    case "throttle": return `${tname(a)}: CPU budget used up`;
+    case "prio": return `${byWho(a)} priority ${arg} → ${b}` + (b > arg ? " (inherited)" : " (given back)");
+    case "timeout": return `${byWho(a)}: timeout`;
+    case "throttle": return `${byWho(a)}: CPU budget used up`;
     case "timer": return `timer fired (bits 0x${arg.toString(16)})`;
-    case "fault": return `${tname(a)}: FAULT`;
-    case "call": return `${tname(a)} CALL ${epName(arg & 255)}` + (b !== NONE ? ` → ${tname(b)}` : " (queued)") + `, label ${arg >>> 8}`;
-    case "send": return `${tname(a)} SEND ${epName(arg & 255)}` + (b !== NONE ? ` → ${tname(b)}` : " (queued)");
-    case "recv": return `${tname(a)} RECV ${epName(arg & 255)} from ${tname(b)}`;
-    case "reply": return `${tname(a)} REPLY → ${tname(b)} (${arg | 0})`;
-    case "signal": return ntfnKind(b) === "queue" ? `${tname(a)} sent to ${ntfnName(b)} (${arg} waiting)`
-      : ntfnKind(b) === "event group" ? `${tname(a)} set bits 0x${arg.toString(16)} of ${ntfnName(b)}`
-      : ntfnKind(b) === "mutex" ? `${tname(a)} unlocked ${ntfnName(b)}`
-      : ntfnKind(b) === "semaphore" ? `${tname(a)} gave ${ntfnName(b)} (count ${arg})` : `${tname(a)} SIGNAL ${ntfnName(b)} 0x${arg.toString(16)}`;
+    case "fault": return `${byWho(a)}: FAULT`;
+    case "call": return `${byWho(a)} CALL ${epName(arg & 255)}` + (b !== NONE ? ` → ${tname(b)}` : " (queued)") + `, label ${arg >>> 8}`;
+    case "send": return `${byWho(a)} SEND ${epName(arg & 255)}` + (b !== NONE ? ` → ${tname(b)}` : " (queued)");
+    case "recv": return `${byWho(a)} RECV ${epName(arg & 255)} from ${tname(b)}`;
+    case "reply": return `${byWho(a)} REPLY → ${tname(b)} (${arg | 0})`;
+    case "signal": return ntfnKind(b) === "queue" ? `${byWho(a)} sent to ${ntfnName(b)} (${arg} waiting)`
+      : isBuf(ntfnKind(b)) ? `${byWho(a)} sent to ${ntfnKind(b)} ${ntfnName(b)} (${arg} bytes waiting)`
+      : ntfnKind(b) === "timer" ? `timer ${ntfnName(b)} expired: callback in ${byWho(a)}`
+      : ntfnKind(b) === "event" && D.os !== "Ghazni" ? `${byWho(a)} notified ${ntfnName(b)} (value ${arg})`
+      : ntfnKind(b) === "event group" ? `${byWho(a)} set bits 0x${arg.toString(16)} of ${ntfnName(b)}`
+      : ntfnKind(b) === "mutex" ? `${byWho(a)} unlocked ${ntfnName(b)}`
+      : ntfnKind(b) === "semaphore" ? `${byWho(a)} gave ${ntfnName(b)} (count ${arg})` : `${byWho(a)} SIGNAL ${ntfnName(b)} 0x${arg.toString(16)}`;
     case "user": return `[${tname(a)}] ch${b} = ${arg | 0}`;
     case "print": return `[${tname(a)}] ch${b}: ${arg}`;
     case "state": return `[${tname(a)}] state machine ${b} → ${arg}`;
@@ -690,7 +698,7 @@ function drawTrace() {
       if (hidden.has(e[3])) continue;           // the recorder's own objects stay out
       if (e[1] === "signal" || e[1] === "take") add("nt", e[4]);
       else if (e[1] === "call" || e[1] === "send" || e[1] === "recv") add("ep", e[5] & 255); }
-    const rank = o => o.k === "nt" ? ({ mutex: 0, semaphore: 1, queue: 1.5 }[ntfnKind(o.i)] ?? 3) : 2;
+    const rank = o => o.k === "nt" ? ({ mutex: 0, semaphore: 1, queue: 1.5, "stream buffer": 1.6, "message buffer": 1.6, timer: 2.5 }[ntfnKind(o.i)] ?? 3) : 2;
     objs.sort((a, b) => rank(a) - rank(b) || a.i - b.i);
   }
   const objBase = cols.length + irqIds.length;
@@ -830,7 +838,7 @@ function drawTrace() {
     };
     const holds = [...inWindow(D.holds, 2, 3, win.t0, win.t1, maxDur(D.holds, 2, 3, "holds"))].concat(D.openHolds);
     for (const [n, who, s, e] of holds) { const c = objCol.get("nt" + n); if (c !== undefined && vis(s, e))
-      bar(c, s, e, who, tname(who), `<b>${esc(objLabel("nt", n))}</b><br>${T("{0}가 잡고 있음", esc(tname(who)))}<br>${fmtT(s)} ~ ${fmtT(e)}<br>${fmtD(e - s)}`); }
+      bar(c, s, e, who, tname(who), `<b>${esc(objLabel("nt", n))}</b><br>${T(ntfnKind(n) === "timer" ? "{0}에서 콜백 실행" : "{0}가 잡고 있음", esc(tname(who)))}<br>${fmtT(s)} ~ ${fmtT(e)}<br>${fmtD(e - s)}`); }
     const serves = [...inWindow(D.serves, 3, 4, win.t0, win.t1, maxDur(D.serves, 3, 4, "serves"))].concat(D.openServes);
     for (const [ep, srv, cli, s, e] of serves) { const c = objCol.get("ep" + ep); if (c !== undefined && vis(s, e))
       bar(c, s, e, srv, tname(cli), `<b>${esc(objLabel("ep", ep))}</b><br>${T("{0}가 {1}의 요청 처리", esc(tname(srv)), esc(tname(cli)))}<br>${fmtT(s)} ~ ${fmtT(e)}<br>${fmtD(e - s)}`); }
@@ -847,7 +855,7 @@ function drawTrace() {
       const r = R(t, t, c, 0, 1), x = vert ? r[0] + r[2] / 2 : r[0], y = vert ? r[1] : r[1] + r[3] / 2;
       g.fillStyle = KCOL.take; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill();
       g.fillStyle = css("--ink"); g.textAlign = "left"; g.fillText(String(cnt), x + 6, y + 4);
-      hits.push({ box: [x - 5, y - 5, 10, 10], kind: "obj", info: `<b>${esc(objLabel("nt", n))}</b><br>count ${cnt}<br>${fmtT(t)}` });
+      hits.push({ box: [x - 5, y - 5, 10, 10], kind: "obj", info: `<b>${esc(objLabel("nt", n))}</b><br>${T(isBuf(ntfnKind(n)) ? "{0} 바이트" : "개수 {0}", cnt)}<br>${fmtT(t)}` });
     }
     const ev0 = lowerBound(D.events, 0, win.t0), ev1 = lowerBound(D.events, 0, win.t1 + 1e-12);
     if (ev1 - ev0 < 30000) for (let i = ev0; i < ev1; i++) {

@@ -7,6 +7,8 @@ Ghazni Scope의 대표 화면입니다. 모두 이 저장소의 FreeRTOS 예제(
 - `low`·`mid`·`high`와 mutex `bus_lock`: 매 주기 우선순위 역전과 상속
 - `controller` → 이벤트 그룹 `flags` → `worker`
 - 20 ms마다 인터럽트 `tick20` → 세마포어 `isr_sem` → `isr_handler`
+- 100 ms마다 소프트웨어 타이머 `tick100` → 태스크 알림 → `logger` → 메시지 버퍼 `log_mb` → `printer`
+- 인터럽트 → 스트림 버퍼 `rx_sb` → `rx`
 
 ## Trace View
 
@@ -23,6 +25,13 @@ Ghazni Scope의 대표 화면입니다. 모두 이 저장소의 FreeRTOS 예제(
 
 - `producer`가 큐에 보내면 `recv samples`로 막혀 있던 `consumer`가 깨어납니다(화살표).
 - `controller`가 상태 SEND에서 비트를 세우면 `wait flags`로 기다리던 `worker`가 일합니다.
+
+### 2-1. 소프트웨어 타이머, 태스크 알림, 스트림·메시지 버퍼
+![타이머, 알림, 버퍼](18-timer-notify-buffers.png)
+
+- `Tmr Svc`(타이머 태스크) 줄의 막대가 타이머 `tick100`의 콜백입니다. 오른쪽 `timer tick100` 열에도 같은 길이(약 1 ms)의 막대가 그려집니다.
+- 콜백 끝에 `logger`에게 알림을 보냅니다(레이블 "Tmr Svc notified logger (value 1)", `notify logger` 열). `notify wait`로 기다리던 `logger`가 깨어나 메시지 버퍼 `log_mb`에 보내고, `recv log_mb`로 기다리던 `printer`가 받습니다.
+- 위쪽의 "ISR sent to stream buffer rx_sb (4 bytes waiting)": 인터럽트가 스트림 버퍼에 4바이트를 넣었습니다. `stream buffer rx_sb` 열의 숫자가 버퍼에 있는 바이트 수입니다.
 
 ### 3. 가로 보기
 ![가로 보기](03-trace-view-horizontal.png)

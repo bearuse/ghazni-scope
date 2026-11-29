@@ -10,7 +10,7 @@ CFLAGS  ?= -O2 -g -Wall -Wextra -Wno-unused-parameter
 override CFLAGS += -I. -I../common -DDEMO_STACK=1024 -I$(R) -I../../include -I$(K)/include -I$(K)/portable/ThirdParty/GCC/Posix \
            -I$(K)/portable/ThirdParty/GCC/Posix/utils -pthread
 SRCS    := main.c port.c ../common/demo.c $(R)/scope_freertos.c \
-           $(K)/tasks.c $(K)/queue.c $(K)/list.c $(K)/event_groups.c $(K)/timers.c \
+           $(K)/tasks.c $(K)/queue.c $(K)/list.c $(K)/event_groups.c $(K)/timers.c $(K)/stream_buffer.c \
            $(K)/portable/MemMang/heap_4.c $(K)/portable/ThirdParty/GCC/Posix/port.c \
            $(K)/portable/ThirdParty/GCC/Posix/utils/wait_for_event.c
 

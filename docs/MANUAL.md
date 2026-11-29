@@ -40,7 +40,7 @@
 
 이런 질문에 답해 줍니다.
 - 어느 태스크가 언제 CPU를 썼나? CPU가 2개라면 어느 CPU에서?
-- 태스크가 멈춰 있었다면 **왜**? 어느 큐·세마포어·mutex·이벤트 그룹을 기다렸나?
+- 태스크가 멈춰 있었다면 **왜**? 어느 큐·세마포어·mutex·이벤트 그룹·스트림/메시지 버퍼·태스크 알림을 기다렸나?
 - 높은 우선순위 태스크가 왜 늦게 돌았나? (우선순위 역전, 상속)
 - 인터럽트 처리에 얼마나 걸리나?
 - 큐에 메시지가 몇 개 쌓였나? 세마포어 개수는?
@@ -150,6 +150,9 @@ make demo
 | low (1), mid (4), high (5) | 500 ms마다 우선순위 역전: low가 mutex `bus_lock`을 잡은 채 30 ms 일하는 동안 high가 같은 mutex를 원함 |
 | controller (2), worker (3) | controller가 상태 기계를 돌며 이벤트 그룹 `flags`로 worker를 깨움 |
 | isr_handler (6) | 20 ms마다 오는 인터럽트 `tick20`이 주는 세마포어 `isr_sem`을 기다림 |
+| 타이머 `tick100` (Tmr Svc) | 100 ms마다 소프트웨어 타이머의 콜백이 1 ms쯤 일하고 `logger`에게 태스크 알림을 보냄 |
+| logger (3), printer (2) | logger가 알림을 받으면 메시지 버퍼 `log_mb`에 한 줄을 보내고, printer가 받음 |
+| rx (4) | 인터럽트가 스트림 버퍼 `rx_sb`에 4바이트씩 넣고, rx는 8바이트가 모이면 깨어나 읽음 |
 
 ### 3.2 처음에 해 볼 것
 
@@ -288,10 +291,10 @@ void USART2_IRQHandler(void)
 |---|---|
 | 색 막대 (안에 `C0`, `C1`) | 태스크가 그 CPU에서 실행됨 |
 | 옅은 회색 띠 | 준비됐지만 CPU를 기다림(더 높은 우선순위가 돌고 있음) |
-| 가운데 가는 선 + 세로 글 | 멈춰 있었고, 무엇을 기다렸는지: `recv samples`(큐가 빔), `send → samples`(큐가 가득), `lock bus_lock`(mutex), `take isr_sem`(세마포어), `wait flags`(이벤트 그룹), `sleep`(vTaskDelay) |
+| 가운데 가는 선 + 세로 글 | 멈춰 있었고, 무엇을 기다렸는지: `recv samples`(큐가 빔), `send → samples`(큐가 가득), `lock bus_lock`(mutex), `take isr_sem`(세마포어), `wait flags`(이벤트 그룹), `recv rx_sb`(스트림·메시지 버퍼가 빔), `notify wait`(태스크 알림), `sleep`(vTaskDelay) |
 | 작은 삼각형 | 누가 누구를 깨웠나 |
 | 인터럽트 열 (`tick20`) | 인터럽트 처리 구간 |
-| 객체 열 (`mutex bus_lock` 등) | mutex는 잡고 있던 태스크의 색 막대, 큐·세마포어는 주고받은 순간의 개수 |
+| 객체 열 (`mutex bus_lock` 등) | mutex는 잡고 있던 태스크의 색 막대, 큐·세마포어는 주고받은 순간의 개수, 스트림·메시지 버퍼는 바이트 수, 소프트웨어 타이머(`timer tick100`)는 **콜백이 돈 구간** 막대, 태스크 알림(`notify logger`)은 보내고 받은 순간 |
 | 오른쪽 이벤트 레이블 | 그 시점의 일을 글로 |
 
 **체크 상자**: idle(CPU가 쉰 시간), 준비 대기, 화살표, 이벤트 레이블, 빈 열 접기(보이는 구간에 아무 일도 없던 태스크를 접음), 막힘 이유, 객체 열.
@@ -348,7 +351,7 @@ void USART2_IRQHandler(void)
 
 ![Communication Flow](../screenshots/11-communication-flow.png)
 
-왼쪽 = 보낸 쪽(태스크, 인터럽트), 가운데 = 객체(큐·세마포어·mutex·이벤트 그룹), 오른쪽 = 그것을 기다리다 깨어난 태스크. 선 굵기와 숫자 = 횟수(기록 전체). 시스템의 구조를 한눈에 확인할 때 씁니다.
+왼쪽 = 보낸 쪽(태스크, 인터럽트), 가운데 = 객체(큐·세마포어·mutex·이벤트 그룹·버퍼·태스크 알림·타이머), 오른쪽 = 그것을 기다리다 깨어난 태스크. 선 굵기와 숫자 = 횟수(기록 전체). 시스템의 구조를 한눈에 확인할 때 씁니다.
 
 ### 6.9 Dependency Graph — 태스크 사이의 관계만
 
@@ -541,7 +544,7 @@ scope_state(1, "MEASURE");                           /* State Machines: 상태 �
 | 터미널에 깨진 글자 | baud가 양쪽에서 같은지 |
 | 유실이 계속 늘어남 | [10장](#10-숫자를-얼마나-믿을-수-있나)의 대역폭·링 크기·우선순위 |
 | 큐·세마포어 이름이 `q0`, `sem3` | `vQueueAddToRegistry`와 `configQUEUE_REGISTRY_SIZE` > 0 (ESP-IDF는 `CONFIG_FREERTOS_QUEUE_REGISTRY_SIZE`) |
-| 이벤트 그룹 이름이 `grp4` | `scope_name_object(핸들, "이름")` |
+| 이벤트 그룹·스트림 버퍼 이름이 `grp4`, `sb7` | `scope_name_object(핸들, "이름")` |
 | 인터럽트 열이 없음 | 처리기에 `scope_isr_begin/end`를 넣었는지 |
 | Memory Heap이 비어 있음 | FreeRTOS의 `pvPortMalloc`를 쓰는지(heap_1~5). ESP-IDF는 `CONFIG_HEAP_USE_HOOKS=y` |
 | 스택 열이 0 | `configRECORD_STACK_HIGH_ADDRESS 1`, `INCLUDE_uxTaskGetStackHighWaterMark 1` |
@@ -600,14 +603,16 @@ scope: 10657 events, 0 lost, 326 frames, 3488 run segments, 1 CPU(s), 10 tasks
 | 태스크 (액터) | RTOS가 돌리는 실행 단위. 화면에서는 '액터'라고도 함 |
 | 실행 구간 | 태스크가 CPU를 잡고 돈 연속된 시간 |
 | 준비 대기 | 돌 준비가 됐지만 CPU가 없어 기다리는 상태 (옅은 회색 띠) |
-| 막힘 | 무언가(큐, 세마포어, mutex, 이벤트 그룹, 시간)를 기다려 스스로 멈춘 상태 |
+| 막힘 | 무언가(큐, 세마포어, mutex, 이벤트 그룹, 버퍼, 알림, 시간)를 기다려 스스로 멈춘 상태 |
 | 인스턴스 | 깨어나서 일하고 다시 막힐 때까지 한 번 |
 | 실행 시간 / 응답 시간 | 인스턴스 안에서 CPU를 쓴 시간 / 인스턴스 전체 길이 |
 | 깨어남 지연 | 준비된 순간부터 CPU를 받기까지 |
 | 우선순위 역전 | 높은 우선순위 태스크가 낮은 우선순위 태스크가 잡은 자원을 기다리는 상황 |
 | 우선순위 상속 (PI) | 그때 자원을 잡은 낮은 태스크의 우선순위를 잠시 올려 주는 것 |
 | ISR | 인터럽트 처리기 |
-| 객체 | 큐, 세마포어, mutex, 이벤트 그룹 |
+| 객체 | 큐, 세마포어, mutex, 이벤트 그룹, 스트림·메시지 버퍼, 소프트웨어 타이머, 태스크의 알림 |
+| 태스크 알림 | FreeRTOS에서 태스크에게 직접 보내는 가벼운 신호(`xTaskNotifyGive` 등). Scope는 알림을 받는 태스크마다 객체를 하나 만들어 `notify 이름`으로 보여 줌 |
+| 소프트웨어 타이머 | 정한 시간이 되면 타이머 태스크(`Tmr Svc`)가 콜백 함수를 불러 주는 것(`xTimerCreate`) |
 | 트리거 | 조건이 맞는 순간을 잡아 북마크하는 기능 |
 | 유실 | 타깃의 버퍼가 넘쳐 버린 이벤트 수 |
 | Scope 부하 | Scope 자신이 타깃에서 쓰는 CPU |

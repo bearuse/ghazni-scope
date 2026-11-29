@@ -2,8 +2,9 @@
  *
  * Include this file at the END of FreeRTOSConfig.h. It turns FreeRTOS's
  * trace hook macros into Scope events: task switches with the reason a
- * task stopped (which queue, semaphore, mutex or event group it waits on,
- * a delay, ...), wake-ups, queue / semaphore / mutex / event group use,
+ * task stopped (which queue, semaphore, mutex, event group, stream or
+ * message buffer or notification it waits on, a delay, ...), wake-ups, the
+ * use of those objects, task notifications, software timer callbacks,
  * priority inheritance, the heap, task and object names. Your interrupt
  * handlers add scope_isr_begin/end; your code can add user events.
  *
@@ -41,7 +42,7 @@ void scope_rtos_task_delete(void *tcb);
 void scope_rtos_switched_out(void *tcb);
 void scope_rtos_switched_in(void *tcb);
 void scope_rtos_ready(void *tcb);
-void scope_rtos_block(unsigned state, void *object, int is_evgroup);
+void scope_rtos_block(unsigned state, void *object, int type);     /* type: SCOPE_H_* */
 void scope_rtos_suspend(void *tcb);
 void scope_rtos_prio(void *tcb, unsigned new_prio, unsigned old_prio, int base_too);
 void scope_rtos_queue_create(void *queue);
@@ -53,6 +54,20 @@ void scope_rtos_evgroup_set(void *group, uint32_t bits, int from_isr);
 void scope_rtos_evgroup_got(void *group, uint32_t bits);
 void scope_rtos_heap(int op, void *addr, unsigned size);
 void scope_rtos_timeout(void);
+void scope_rtos_timer_create(void *timer, const char *name);
+void scope_rtos_timer_expired(void *timer);
+void scope_rtos_sbuf_create(void *sbuf, int is_message_buffer);
+void scope_rtos_sbuf_io(void *sbuf, int receive, int from_isr);
+void scope_rtos_sbuf_block(void *sbuf, unsigned state);
+void scope_rtos_notify(void *tcb, uint32_t value_after, int no_action, int from_isr);
+void scope_rtos_notify_block(void);
+void scope_rtos_notify_got(int received, uint32_t value);
+
+/* what an object handle is (how its number is kept): scope_rtos_block's type */
+#define SCOPE_H_QUEUE   0
+#define SCOPE_H_GROUP   1
+#define SCOPE_H_TIMER   2
+#define SCOPE_H_SBUF    3
 
 #ifndef SCOPE_API_ONLY      /* ESP-IDF: your code gets the API, FreeRTOS the macros */
 /* ---- FreeRTOS trace macros
@@ -101,8 +116,8 @@ void scope_rtos_timeout(void);
     scope_rtos_block( 6, ( void * ) ( xEventGroup ), 1 )
 #define traceEVENT_GROUP_SYNC_BLOCK( xEventGroup, uxBitsToSet, uxBitsToWaitFor ) \
     scope_rtos_block( 6, ( void * ) ( xEventGroup ), 1 )
-#define traceTASK_NOTIFY_TAKE_BLOCK( uxIndexToWait )    scope_rtos_block( 6, ( void * ) 0, 0 )
-#define traceTASK_NOTIFY_WAIT_BLOCK( uxIndexToWait )    scope_rtos_block( 6, ( void * ) 0, 0 )
+#define traceTASK_NOTIFY_TAKE_BLOCK( uxIndexToWait )    scope_rtos_notify_block()
+#define traceTASK_NOTIFY_WAIT_BLOCK( uxIndexToWait )    scope_rtos_notify_block()
 #define traceTASK_SUSPEND( pxTaskToSuspend )        scope_rtos_suspend( ( void * ) ( pxTaskToSuspend ) )
 
 #define traceTASK_PRIORITY_INHERIT( pxTCBOfMutexHolder, uxInheritedPriority ) \
@@ -144,6 +159,42 @@ void scope_rtos_timeout(void);
     do { if( !( xTimeoutOccurred ) ) scope_rtos_evgroup_got( ( void * ) ( xEventGroup ), \
                                                               ( uint32_t ) ( uxBitsToWaitFor ) ); \
          else scope_rtos_timeout(); } while( 0 )
+
+/* task notifications, inside tasks.c (pxTCB, eAction: the function's own
+ * names, the same in FreeRTOS 10.5 and 11): one object per task notified,
+ * named after the task. ulNotifiedValue[] is the value after the change. */
+#define traceTASK_NOTIFY( uxIndexToNotify ) \
+    scope_rtos_notify( ( void * ) pxTCB, ( uint32_t ) pxTCB->ulNotifiedValue[ uxIndexToNotify ], eAction == eNoAction, 0 )
+#define traceTASK_NOTIFY_FROM_ISR( uxIndexToNotify ) \
+    scope_rtos_notify( ( void * ) pxTCB, ( uint32_t ) pxTCB->ulNotifiedValue[ uxIndexToNotify ], eAction == eNoAction, 1 )
+#define traceTASK_NOTIFY_GIVE_FROM_ISR( uxIndexToNotify ) \
+    scope_rtos_notify( ( void * ) pxTCB, ( uint32_t ) pxTCB->ulNotifiedValue[ uxIndexToNotify ], 0, 1 )
+#define traceTASK_NOTIFY_TAKE( uxIndexToWait ) \
+    scope_rtos_notify_got( SCOPE_CURRENT_TCB_->ulNotifiedValue[ uxIndexToWait ] != 0, \
+                           ( uint32_t ) SCOPE_CURRENT_TCB_->ulNotifiedValue[ uxIndexToWait ] )
+#define traceTASK_NOTIFY_WAIT( uxIndexToWait ) \
+    scope_rtos_notify_got( SCOPE_CURRENT_TCB_->ucNotifyState[ uxIndexToWait ] == taskNOTIFICATION_RECEIVED, \
+                           ( uint32_t ) SCOPE_CURRENT_TCB_->ulNotifiedValue[ uxIndexToWait ] )
+
+/* software timers: the callback runs right after this, in the timer task */
+#define traceTIMER_CREATE( pxNewTimer ) \
+    scope_rtos_timer_create( ( void * ) ( pxNewTimer ), ( pxNewTimer )->pcTimerName )
+#define traceTIMER_EXPIRED( pxTimer )               scope_rtos_timer_expired( ( void * ) ( pxTimer ) )
+
+/* stream and message buffers (the second argument: FreeRTOS 10.5 says "is a
+ * message buffer", 11 gives the type, 1 = message buffer) */
+#define traceSTREAM_BUFFER_CREATE( pxStreamBuffer, xType ) \
+    scope_rtos_sbuf_create( ( void * ) ( pxStreamBuffer ), ( xType ) == 1 )
+#define traceSTREAM_BUFFER_SEND( xStreamBuffer, xBytesSent ) \
+    scope_rtos_sbuf_io( ( void * ) ( xStreamBuffer ), 0, 0 )
+#define traceSTREAM_BUFFER_SEND_FROM_ISR( xStreamBuffer, xReturn ) \
+    do { if( ( xReturn ) > 0 ) scope_rtos_sbuf_io( ( void * ) ( xStreamBuffer ), 0, 1 ); } while( 0 )
+#define traceSTREAM_BUFFER_RECEIVE( xStreamBuffer, xReceivedLength ) \
+    scope_rtos_sbuf_io( ( void * ) ( xStreamBuffer ), 1, 0 )
+#define traceSTREAM_BUFFER_RECEIVE_FROM_ISR( xStreamBuffer, xReceivedLength ) \
+    do { if( ( xReceivedLength ) > 0 ) scope_rtos_sbuf_io( ( void * ) ( xStreamBuffer ), 1, 1 ); } while( 0 )
+#define traceBLOCKING_ON_STREAM_BUFFER_SEND( xStreamBuffer )    scope_rtos_sbuf_block( ( void * ) ( xStreamBuffer ), 3 )
+#define traceBLOCKING_ON_STREAM_BUFFER_RECEIVE( xStreamBuffer ) scope_rtos_sbuf_block( ( void * ) ( xStreamBuffer ), 4 )
 
 /* heap (heap_1..5) */
 #define traceMALLOC( pvAddress, uiSize )            scope_rtos_heap( 0, ( pvAddress ), ( unsigned ) ( uiSize ) )

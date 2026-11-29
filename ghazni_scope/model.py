@@ -16,6 +16,8 @@ import threading
 from .protocol import TEV, IDLE, NONE, STATES, TSTR_FIRST, TSTR_STATE, HEAP_ADDR
 
 BLOCKING = {3, 4, 5, 6, 7, 8, 9, 10}     # TS_*: the task stopped of its own accord (or died)
+# objects whose signal / take carry how much is waiting after (count, messages, bytes)
+FILL_KINDS = ("semaphore", "queue", "stream buffer", "message buffer")
 EVENTS_KEPT = 200000
 
 KEEP_S = 120.0          # history kept for late browsers and export
@@ -113,6 +115,10 @@ class Model:
         self._block_open = {}                                # task -> (start, state, kind, object)
         self.holds = collections.deque(maxlen=50000)         # (ntfn, holder, start, end)
         self._hold_open = {}                                 # ntfn -> (holder, start)
+        # FreeRTOS software timers: a callback is a "hold" of the timer by the timer
+        # task, from its expiry to the task's next expiry or block
+        self._tmr_task = {}                                  # task -> timer whose callback runs
+        self._last_ev = {}                                   # cpu -> its last event
         self.serves = collections.deque(maxlen=50000)        # (endpoint, server, client, start, end)
         self._serve_open = {}                                # server -> (endpoint, client, start)
         self.semcount = collections.deque(maxlen=50000)      # (t, ntfn, count after)
@@ -197,7 +203,7 @@ class Model:
         self.prios.clear()
         for q in (self.blocked, self.holds, self.serves, self.semcount):
             q.clear()
-        for d in (self._block_open, self._hold_open, self._serve_open):
+        for d in (self._block_open, self._hold_open, self._serve_open, self._tmr_task, self._last_ev):
             d.clear()
         self.trig_hits.clear()
         for tr in self.triggers:
@@ -227,16 +233,27 @@ class Model:
         if kind == "heap":
             self._heap_ev(t, cpu, a, b, arg)
             return
-        prev = self.events[-1] if self.events else None
-        self.events.append((t, kind, cpu, a, b, arg))
+        # the CPU's own previous event: with two CPUs the merged list interleaves
+        # them, and a wake-up follows its signal only on the CPU that signalled
+        prev = self._last_ev.get(cpu)
+        self._last_ev[cpu] = ev = (t, kind, cpu, a, b, arg)
+        self.events.append(ev)
         # who receives a signal or an interrupt: the kernel records the wake-up
         # of the waiter (or bound server) right after it, on the same CPU
-        if kind == "wake" and prev and prev[2] == cpu:
-            if prev[1] == "signal":
-                self.comm[(prev[4], "ntw", a)] += 1
-                self._dep(prev[3], a, "signal", 0.0)
-            elif prev[1] == "irq":
-                self.comm[(prev[5], "irqw", a)] += 1
+        if kind == "wake":
+            by_signal = False
+            if prev and prev[2] == cpu:
+                if prev[1] == "signal" and self._ntfn_kind(prev[4]) != "timer":     # an expiry wakes no one
+                    self.comm[(prev[4], "ntw", a)] += 1
+                    self._dep(prev[3], a, "signal", 0.0)
+                    by_signal = True
+                elif prev[1] == "irq":
+                    self.comm[(prev[5], "irqw", a)] += 1
+            # FreeRTOS stream / message buffers written from an interrupt wake the
+            # reader before their own event: the object it waited on says who woke it
+            ob = self._block_open.get(a)
+            if not by_signal and ob and ob[2] == 2 and self._ntfn_kind(ob[3]) in ("stream buffer", "message buffer"):
+                self.comm[(ob[3], "ntw", a)] += 1
         if kind == "switch":
             self._sw += 1
             prev = self.running.get(cpu)
@@ -253,6 +270,8 @@ class Model:
                         inst[1] += t - s
                         if arg & 0xFF in BLOCKING:  # the instance ends here
                             self._close(task, t)
+                if arg & 0xFF in BLOCKING and task in self._tmr_task:
+                    self._timer_end(task, t)
                 if arg & 0xFF in BLOCKING and task not in (IDLE, NONE):
                     # 0.20: arg >> 8 = what it blocks on (1 endpoint, 2 notification, 3 server)
                     self._block_open[task] = (t, arg & 0xFF, (arg >> 8) & 0xFF, (arg >> 16) & 0xFF)
@@ -298,12 +317,16 @@ class Model:
                 o = self._hold_open.pop(b, None)
                 if o:
                     self.holds.append((b, o[0], o[1], t))
-            elif k in ("semaphore", "queue"):  # count / messages waiting after it
+            elif k in FILL_KINDS:               # count / messages / bytes waiting after it
                 self.semcount.append((t, b, arg))
+            elif k == "timer":                  # its callback starts (the previous one ended)
+                self._timer_end(a, t)
+                self._hold_open[b] = (a, t)
+                self._tmr_task[a] = b
         elif kind == "take":                    # 0.20: got a mutex or semaphore
             if self._ntfn_kind(b) == "mutex":
                 self._hold_open[b] = (a, t)
-            elif self._ntfn_kind(b) in ("semaphore", "queue"):
+            elif self._ntfn_kind(b) in FILL_KINDS:
                 self.semcount.append((t, b, arg))
         elif kind == "user":
             self.users.append((t, a, b, arg))
@@ -343,6 +366,12 @@ class Model:
             if kind in ("fault", "throttle"):
                 self._check(kind, a, 0, t, t)
             self.marks.append((t, kind, cpu, a, arg))
+
+    def _timer_end(self, task, t):
+        n = self._tmr_task.pop(task, None)
+        o = self._hold_open.pop(n, None) if n is not None else None
+        if o:
+            self.holds.append((n, o[0], o[1], t))
 
     def _ntfn_kind(self, n):
         k = self.objects.get("ntfn_kinds") or []

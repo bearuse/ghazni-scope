@@ -81,11 +81,17 @@
 #define SCOPE_BLK_TASK      3       /* the server it waits on for a reply */
 
 /* object kinds ('O' frame, one byte per object) */
-#define SCOPE_OBJ_EVENT     0       /* bits (Ghazni notification) */
+#define SCOPE_OBJ_EVENT     0       /* bits (Ghazni notification; FreeRTOS: a task's
+                                       notification, named after the task) */
 #define SCOPE_OBJ_MUTEX     1
 #define SCOPE_OBJ_SEMAPHORE 2
 #define SCOPE_OBJ_QUEUE     3       /* message queue: TEV_SIGNAL = send, TEV_TAKE = receive */
 #define SCOPE_OBJ_EVGROUP   4       /* event group: TEV_SIGNAL arg = bits set */
+#define SCOPE_OBJ_TIMER     5       /* software timer: TEV_SIGNAL = expired, its callback
+                                       starts (a = the timer task) */
+#define SCOPE_OBJ_STREAM    6       /* stream buffer: TEV_SIGNAL = send, TEV_TAKE = receive,
+                                       arg = bytes in the buffer after */
+#define SCOPE_OBJ_MESSAGE   7       /* message buffer: the same (bytes include the lengths) */
 
 /* frames (first byte):
  *   'H' hello   [1] version [2] ncpus [3] ntasks [4] 1 = a repeat [5] SCOPE_OS_*
