@@ -41,7 +41,7 @@ UDP처럼 데이터그램으로 보낼 때도 같은 포장을 쓰고, 데이터
 | 2 | 1 | CPU 수 |
 | 3 | 1 | 태스크 수 n |
 | 4 | 1 | 1 = 반복(이미 보낸 것을 다시 보냄), 0 = 새 스트림 |
-| 5 | 1 | 어느 OS인가: 0 Ghazni, 1 FreeRTOS, 2 Zephyr (화면 제목, 문구에 씀. Zephyr는 우선순위를 127 − Zephyr의 우선순위로 보내고, 화면이 Zephyr의 숫자로 되돌려 보여 줌) |
+| 5 | 1 | 어느 OS인가: 0 Ghazni, 1 FreeRTOS, 2 Zephyr, 3 ThreadX (화면 제목, 문구에 씀. Zephyr와 ThreadX는 우선순위를 127 − 그 OS의 우선순위로 보내고(그 OS에서는 작을수록 급하므로), 화면이 그 OS의 숫자로 되돌려 보여 줌) |
 | 6 | 2 | 0 |
 | 8 | 8 | 시각 주파수(Hz): 이벤트 시각 1 = 1/Hz 초 |
 | 16 | 20 × n | 태스크마다: id(1), 기본 우선순위(1), 0, 0, 이름(16, 0으로 채움) |
@@ -171,7 +171,7 @@ SWITCH의 arg, 나가는 태스크의 **상태**(아래 8비트):
 FreeRTOS 기록기(`targets/freertos/scope_freertos.c`, 약 530줄)가 그대로 본보기입니다.
 
 1. **이벤트 기록 함수**: 인터럽트를 막고 `struct scope_ev` 하나를 RAM 링에 넣음. 링이 차면 버리고 센다.
-2. **RTOS 훅에 연결**: 문맥 전환(SWITCH, 나가는 태스크가 왜 멈췄는지 함께), 준비됨(WAKE), 큐·세마포어·mutex 주기·가져가기(SIGNAL, TAKE), 우선순위 상속(PRIO). 대부분의 RTOS에 trace 훅이 있습니다(Zephyr의 tracing API, ThreadX의 TX_EVENT_TRACE, RT-Thread의 hook, embOS의 SystemView API 등).
+2. **RTOS 훅에 연결**: 문맥 전환(SWITCH, 나가는 태스크가 왜 멈췄는지 함께), 준비됨(WAKE), 큐·세마포어·mutex 주기·가져가기(SIGNAL, TAKE), 우선순위 상속(PRIO). 대부분의 RTOS에 trace 훅이 있습니다(Zephyr의 tracing API, ThreadX의 TX_ENABLE_EVENT_TRACE(이 저장소의 `targets/threadx`가 실제 예), RT-Thread의 hook, embOS의 SystemView API 등).
 3. **태스크·객체 번호**: RTOS의 TCB·객체 포인터를 0부터의 작은 번호로 바꾸는 표.
 4. **보내는 태스크**: 주기적으로 링을 비워 `scope_frame_events` + `scope_wire`로 보내고, 'H'(1초마다 반복)와 'O', 'S'를 보냄.
 5. 시험: `ghazni-scope --exec ... --check 5`가 요약을 출력하고, `SCOPE_JSON=파일`을 주면 도구가 본 것을 JSON으로 남깁니다. `tests/run_freertos.py`가 그것으로 확인하는 방법을 보여 줍니다.

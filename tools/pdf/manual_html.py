@@ -50,8 +50,8 @@ def gfm(md):
 
 
 COVER = {
-    "ko": ("사용 매뉴얼", "실시간 운영체제를 브라우저로 들여다보기<br>FreeRTOS · ESP32 (ESP-IDF) · Zephyr · Ghazni", "01-trace-view.png"),
-    "en": ("User Manual", "A live look into a real-time operating system, in a browser<br>FreeRTOS · ESP32 (ESP-IDF) · Zephyr · Ghazni",
+    "ko": ("사용 매뉴얼", "실시간 운영체제를 브라우저로 들여다보기<br>FreeRTOS · ESP32 (ESP-IDF) · Zephyr · ThreadX · Ghazni", "01-trace-view.png"),
+    "en": ("User Manual", "A live look into a real-time operating system, in a browser<br>FreeRTOS · ESP32 (ESP-IDF) · Zephyr · ThreadX · Ghazni",
            "en-trace-view.png"),
 }
 

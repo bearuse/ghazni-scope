@@ -22,6 +22,7 @@
 #define SCOPE_OS_GHAZNI     0
 #define SCOPE_OS_FREERTOS   1
 #define SCOPE_OS_ZEPHYR     2
+#define SCOPE_OS_THREADX    3
 
 /* task ids in events: 0..0xFC tasks, the CPU's idle thread, nobody */
 #define SCOPE_IDLE  0xFF
