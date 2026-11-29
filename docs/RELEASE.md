@@ -15,6 +15,10 @@ git tag v0.13.0
 git push origin v0.13.0
 ```
 
+**git 없이 (폰이나 웹 브라우저로)**: 4번에서 태그 대신, GitHub 저장소 → **Actions** → 왼쪽 **release** → 오른쪽 **Run workflow** → Branch는 `main` 그대로 → **Run workflow**. 버전은 `ghazni_scope/__init__.py`의 것을 씁니다. 태그 `v0.13.0`은 릴리스를 만들 때 그 커밋에 저절로 생깁니다. 이미 있는 버전이면(태그가 있으면) 아무것도 하지 않고 멈춥니다. `main`이 아닌 브랜치에서 돌리면 거부됩니다.
+
+> GitHub 웹의 **Releases → Draft a new release**로 직접 만들지는 마세요. 릴리스가 먼저 생겨서, 같은 릴리스를 만들려는 자동 작업이 "이미 있음"으로 실패합니다.
+
 ## 2. 자동으로 일어나는 일
 
 | 단계 | 하는 일 |
@@ -48,6 +52,7 @@ PyPI에 올리면 `pipx install ghazni-scope`만으로 설치됩니다. 토큰�
 
 ## 4. 잘못됐을 때
 
+- **"v… is released already"**(손으로 돌렸을 때): 그 버전은 이미 냈습니다. `__version__`과 변경 이력의 번호를 올립니다.
 - **"tag v…, but the package says …"**: 태그와 `__version__`이 다릅니다. 태그를 지우고(`git push --delete origin v0.13.0`, `git tag -d v0.13.0`) 맞는 커밋에 다시 붙입니다.
 - **"no section '## …'"**: `CHANGELOG.md`에 그 버전의 절이 없습니다.
 - 같은 번호로 PyPI에 두 번 올릴 수는 없습니다. 잘못 올렸으면 번호를 올려 새로 냅니다.
