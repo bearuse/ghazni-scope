@@ -607,6 +607,22 @@ function trimOld() {
   cut(D.texts, 0); cut(D.states, 0); cut(D.heap, 0); cut(D.isr, 0); cut(D.prios, 0);
   cut(D.blocked, 2); cut(D.holds, 3); cut(D.serves, 4); cut(D.semcount, 0);
 }
+// [D's list, the stream's field, the field it is ordered by (an interval: its end)]
+const LISTS = [["segs", "segments", 3], ["ready", "ready", 2], ["marks", "marks", 0], ["events", "events", 0],
+  ["inst", "instances", 2], ["users", "users", 0], ["texts", "texts", 0], ["states", "states", 0], ["heap", "heap", 0],
+  ["isr", "isr", 0], ["prios", "prios", 0], ["blocked", "blocked", 2], ["holds", "holds", 3], ["serves", "serves", 4],
+  ["semcount", "semcount", 0], ["load", "load", 0]];
+function sortBy(arr, i) {
+  for (let j = 1; j < arr.length; j++) if (arr[j][i] < arr[j - 1][i]) { arr.sort((a, b) => a[i] - b[i]); return; }
+}
+function pushSorted(arr, items, i) {
+  for (const x of items) {             // usually at the end; a late one moves back a few places
+    let j = arr.length;
+    arr.push(x);
+    while (j > 0 && arr[j - 1][i] > x[i]) { arr[j] = arr[j - 1]; j--; }
+    arr[j] = x;
+  }
+}
 function apply(d, full) {
   const prevNow = D.now;
   D.hz = d.hz; D.ncpus = d.ncpus; D.now = d.now;
@@ -625,21 +641,16 @@ function apply(d, full) {
   const newSource = full && d.source !== undefined && d.source !== D.source;
   if (newSource) D.source = d.source;
   D.openBlocked = d.open_blocked || []; D.openHolds = d.open_holds || []; D.openServes = d.open_serves || [];
-  if (full) {
-    D.segs = d.segments; D.ready = d.ready; D.marks = d.marks; D.events = d.events || [];
-    D.inst = d.instances || []; D.users = d.users || []; D.load = d.load;
-    D.texts = d.texts || []; D.states = d.states || []; D.heap = d.heap || [];
-    D.isr = d.isr || []; D.prios = d.prios || [];
-    D.blocked = d.blocked || []; D.holds = d.holds || []; D.serves = d.serves || []; D.semcount = d.semcount || [];
-    D.console = d.console.slice();
-  } else {
-    D.segs.push(...d.segments); D.ready.push(...d.ready); D.marks.push(...d.marks);
-    D.events.push(...(d.events || [])); D.inst.push(...(d.instances || [])); D.users.push(...(d.users || []));
-    D.texts.push(...(d.texts || [])); D.states.push(...(d.states || [])); D.heap.push(...(d.heap || []));
-    D.isr.push(...(d.isr || [])); D.prios.push(...(d.prios || []));
-    D.blocked.push(...(d.blocked || [])); D.holds.push(...(d.holds || []));
-    D.serves.push(...(d.serves || [])); D.semcount.push(...(d.semcount || []));
-    D.load.push(...d.load); D.console.push(...d.console);
+  // each list in the order its lookups (binary search) expect; the tool sends what
+  // arrived since the last delta, and an item of another CPU can arrive late
+  for (const [k, field, idx] of LISTS) {
+    const items = d[field] || [];
+    if (full) { D[k] = items; sortBy(D[k], idx); }
+    else pushSorted(D[k], items, idx);
+  }
+  if (full) D.console = d.console.slice();
+  else {
+    D.console.push(...d.console);
     if (D.console.length > 2000) D.console.splice(0, D.console.length - 2000);
   }
   trimOld();

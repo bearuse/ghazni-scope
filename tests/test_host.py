@@ -223,39 +223,31 @@ check("model: FreeRTOS stream, queue fill level counted (send +, receive -)",
 check("model: event group bits are not counted as a fill level",
       all(x[1] != 1 for x in sf["semcount"]), sf["semcount"])
 
-# ---- live deltas: the 1 ms overlap is not sent twice
+# ---- live deltas: exactly what arrived since the last one
 print("=== live view deltas ===")
-gs = _gs
-full = {"events": [[0.1, "wake", 0, 1, 0, 0], [0.2, "wake", 0, 2, 0, 0]], "segments": [[0, 1, 0.0, 0.2]]}
-prev = gs.delta_tails(full)
-d1, prev = gs.dedupe_delta({"events": [[0.2, "wake", 0, 2, 0, 0], [0.2005, "wake", 0, 3, 0, 0]],
-                            "segments": [[0, 1, 0.0, 0.2], [0, 2, 0.2, 0.3]]}, prev)
-d2, prev = gs.dedupe_delta({"events": [[0.2005, "wake", 0, 3, 0, 0], [0.19, "irq", 1, 0, 0, 5], [0.4, "wake", 0, 1, 0, 0]]}, prev)
-d3, prev = gs.dedupe_delta({"events": [[0.4, "wake", 0, 1, 0, 0], [0.4, "wake", 0, 1, 0, 0]]}, prev)
-check("live deltas: two identical events, one already sent: the other still sent",
-      d3["events"] == [[0.4, "wake", 0, 1, 0, 0]], d3)
-check("live deltas: items of the overlap sent once, a late item (another CPU) still sent",
-      d1["events"] == [[0.2005, "wake", 0, 3, 0, 0]] and d1["segments"] == [[0, 2, 0.2, 0.3]]
-      and d2["events"] == [[0.19, "irq", 1, 0, 0, 5], [0.4, "wake", 0, 1, 0, 0]], (d1, d2))
-
-# live deltas read each list backwards from its end (not all 200,000 events every
-# 200 ms): the same items as a full scan, items a little out of order included
-import random                                               # noqa: E402
-from ghazni_scope.model import recent, DELTA_KEYS          # noqa: E402
-rnd, ok = random.Random(7), True
-for name, key in DELTA_KEYS.items():
-    seq, t = [], 0.0
-    for _ in range(3000):
-        t += rnd.random() * 0.002
-        tt = t - (rnd.random() * 0.3 if rnd.random() < 0.05 else 0)     # another CPU, a bit late
-        x = [tt] * 6
-        if name == "isr":
-            x[3] = 0.0
-        seq.append(x)
-    for cut in (-1e9, 1.0, t - 0.2, t - 0.001, t + 1):
-        if recent(seq, name, cut) != [x for x in seq if key(x) > cut]:
-            ok = False
-check("live deltas: reading a list backwards gives what a full scan gives (late items too)", ok)
+from ghazni_scope.model import Model as _M, Log as _Log   # noqa: E402
+lg = _Log(maxlen=5)
+for i in range(3):
+    lg.append(i)
+m0 = lg.added
+for i in range(3, 10):
+    lg.append(i)
+check("live deltas: a list counts what was appended; what came since a count, as much as is kept",
+      lg.new_since(m0) == [5, 6, 7, 8, 9] and lg.new_since(lg.added) == [] and lg.new_since(8) == [8, 9],
+      (lg.new_since(m0), lg.new_since(8)))
+dm = _M()
+full = dm.snapshot()
+dm.events.append((0.10, "wake", 0, 1, 0, 0))
+dm.events.append((0.20, "wake", 0, 2, 0, 0))
+d1 = dm.snapshot(after=full["_added"])
+dm.now = 0.3
+dm.events.append((0.15, "irq", 1, 0, 0, 5))      # the other CPU, late: older than what was sent
+dm.events.append((0.30, "wake", 0, 3, 0, 0))
+d2 = dm.snapshot(after=d1["_added"])
+d3 = dm.snapshot(after=d2["_added"])
+check("live deltas: each event sent once, a late one (another CPU, older than the last sent) too",
+      [e[0] for e in d1["events"]] == [0.10, 0.20] and [e[0] for e in d2["events"]] == [0.15, 0.30]
+      and d3["events"] == [], (d1["events"], d2["events"], d3["events"]))
 
 # ---- RTT through a GDB server: a fake server holding the target's memory;
 # the buffer wraps (write offset behind the read offset)

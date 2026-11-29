@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
 from .protocol import Splitter, parse
-from .model import Model, KEEP_S, DELTA_KEYS, ORDER_SLACK_S
+from .model import Model, KEEP_S
 # a window of a long recording: a little under what the model keeps (reading stops a
 # frame past the window's end, and the model then trims to its last KEEP_S)
 WINDOW_S = KEEP_S - 5
@@ -315,53 +315,6 @@ def reader(link, model, args, state):
 # Live deltas overlap the previous one by 1 ms (an item can arrive a little
 # out of order, e.g. from another CPU), so the browser would get the items of
 # that 1 ms twice. Each delta drops what the previous message already carried.
-DELTA_LISTS = ("segments", "ready", "marks", "events", "instances", "users", "texts", "states", "heap",
-               "isr", "prios", "blocked", "holds", "serves", "semcount", "load")
-DELTA_TAIL_S = 0.01         # the overlap (1 ms) is at the end of each list: what was
-                            # sent within this much of a list's newest item is kept
-
-
-def delta_tails(d):
-    """per list: (its newest time, the items sent within DELTA_TAIL_S of it)"""
-    out = {}
-    for k in DELTA_LISTS:
-        items, key = d.get(k, []), DELTA_KEYS[k]
-        if not items:
-            continue
-        top = max(key(x) for x in items[-200:])
-        tail = []
-        for x in reversed(items):
-            if key(x) >= top - DELTA_TAIL_S:
-                tail.append(json.dumps(x))
-            elif key(x) < top - DELTA_TAIL_S - ORDER_SLACK_S:
-                break
-        out[k] = (top, collections.Counter(tail))
-    return out
-
-
-def dedupe_delta(d, prev):
-    """-> (d without the items prev already sent, the tails to check the next delta against).
-    Counted: two identical items (two equal allocations in the same microsecond) are
-    both kept unless both were sent already. Only items no newer than what was sent
-    can be repeats: the rest are kept without a look."""
-    tails = delta_tails(d)                      # of all d holds: the next delta overlaps it
-    for k in DELTA_LISTS:
-        if k in d and prev.get(k):
-            top, seen = prev[k]
-            seen, keep, key = collections.Counter(seen), [], DELTA_KEYS[k]
-            for x in d[k]:
-                if key(x) <= top and seen:
-                    j = json.dumps(x)
-                    if seen[j] > 0:
-                        seen[j] -= 1
-                        continue
-                keep.append(x)
-            d[k] = keep
-    for k, v in prev.items():                   # a list with nothing new: its tail still holds
-        tails.setdefault(k, v)
-    return d, tails
-
-
 class _GzipStream:
     """A gzip stream written message by message: each flush ends a deflate block,
     so the browser can decode what came so far."""
@@ -477,31 +430,27 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile, raw = out, self.wfile
             try:
-                snap = self.model.snapshot()
-                snap["source"] = Handler.source
-                self.wfile.write(b"event: full\ndata: " + json.dumps(snap).encode() + b"\n\n")
-                self.wfile.flush()
-                last, console_n, ver, gen = snap["now"], snap["console_n"], self.model.version, Handler.gen
-                prev = delta_tails(snap)
+                def full():
+                    snap = self.model.snapshot()
+                    snap["source"] = Handler.source
+                    added = snap.pop("_added")
+                    self.wfile.write(b"event: full\ndata: " + json.dumps(snap).encode() + b"\n\n")
+                    self.wfile.flush()
+                    return added, snap["console_n"], self.model.version, Handler.gen
+                added, console_n, ver, gen = full()
                 while True:
                     time.sleep(0.2)
                     if Handler.gen != gen:      # switched to a file or back: start over
-                        snap = self.model.snapshot()
-                        snap["source"] = Handler.source
-                        self.wfile.write(b"event: full\ndata: " + json.dumps(snap).encode() + b"\n\n")
-                        self.wfile.flush()
-                        last, console_n, ver, gen = snap["now"], snap["console_n"], self.model.version, Handler.gen
-                        prev = delta_tails(snap)
+                        added, console_n, ver, gen = full()
                         continue
                     if self.model.version == ver:
                         self.wfile.write(b": idle\n\n")
                         self.wfile.flush()
                         continue
                     ver = self.model.version
-                    d = self.model.snapshot(since=last - 0.001)
-                    d, prev = dedupe_delta(d, prev)
+                    d = self.model.snapshot(after=added)   # exactly what came since the last one
+                    added = d.pop("_added")
                     d["console"], console_n = self.model.console_after(console_n)
-                    last = d["now"]
                     self.wfile.write(b"event: delta\ndata: " + json.dumps(d).encode() + b"\n\n")
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
