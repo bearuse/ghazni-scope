@@ -42,7 +42,10 @@ class Desc:
         self.ring_n, = struct.unpack_from("<I", raw, 12)
         self.hz, = struct.unpack_from("<Q", raw, 16)
         (self.task_size, self.task_name, self.task_prio, self.task_base, self.obj_size,
-         self.obj_name, self.obj_kind, self.irq_size, self.irq_name, self.flags) = struct.unpack_from("<10H", raw, 24)
+         self.obj_name, self.obj_kind, self.irq_size, self.irq_name, self.flags, self.r1) = struct.unpack_from("<11H", raw, 24)
+        # flags: 1 flight recorder; 2 one ring for all CPUs (Zephyr), r1 = the CPUs
+        self.rings = 1 if self.flags & 2 else self.ncores
+        self.cpus = (self.r1 or 1) if self.flags & 2 else self.ncores
         f = "<10" + ("I" if self.ptr == 4 else "Q")
         (self.ring, self.head, self.tail, self.lost, self.tasks, self.ntasks, self.objs, self.nobjs,
          self.irqs, self.nirqs) = struct.unpack_from(f, raw, 48)
@@ -85,11 +88,12 @@ def take(read, addr):
         raw = read(d.irqs, nirqs * d.irq_size)
         irqs = [(struct.unpack_from("<H", raw, i * d.irq_size)[0],
                  s16(raw[i * d.irq_size + d.irq_name:i * d.irq_size + d.irq_name + 14])) for i in range(nirqs)]
-    heads = struct.unpack("<%dI" % d.ncores, read(d.head, 4 * d.ncores))
-    lost = sum(struct.unpack("<%dI" % d.ncores, read(d.lost, 4 * d.ncores)))
-    # each CPU's ring: the last min(head, N) events, oldest first; merged by time
+    heads = struct.unpack("<%dI" % d.rings, read(d.head, 4 * d.rings))
+    lost = sum(struct.unpack("<%dI" % d.rings, read(d.lost, 4 * d.rings)))
+    # each ring (one per CPU, or one for all): the last min(head, N) events,
+    # oldest first; merged by time
     evs = []
-    for c in range(d.ncores):
+    for c in range(d.rings):
         n = min(heads[c], d.ring_n)
         if not n:
             continue
@@ -98,10 +102,10 @@ def take(read, addr):
             evs.append(struct.unpack_from("<QBBBBI", raw, (k % d.ring_n) * 16))
     evs.sort(key=lambda e: e[0])
     # an event cut in two by the halt (being written): only whole ones
-    evs = [e for e in evs if e[1] and e[2] < d.ncores]
+    evs = [e for e in evs if e[1] and e[2] < d.cpus]
 
     out = bytearray()
-    h = bytearray(b"H" + bytes([3, d.ncores, len(tasks), 0, d.os, 0, 0]) + struct.pack("<Q", d.hz))
+    h = bytearray(b"H" + bytes([3, d.cpus, len(tasks), 0, d.os, 0, 0]) + struct.pack("<Q", d.hz))
     for tid, prio, name in tasks:
         h += bytes([tid, prio, 0, 0]) + name.encode()[:16].ljust(16, b"\0")
     out += wire(bytes(h))
@@ -121,7 +125,7 @@ def take(read, addr):
     out += wire(b"X")
     span = (evs[-1][0] - evs[0][0]) / d.hz if evs else 0.0
     return bytes(out), {"events": len(evs), "span_s": span, "last_s": evs[-1][0] / d.hz if evs else 0.0, "tasks": len(tasks), "objects": len(objs),
-                        "cpus": d.ncores, "lost_before": lost, "flight_recorder": bool(d.flags)}
+                        "cpus": d.cpus, "lost_before": lost, "flight_recorder": bool(d.flags & 1)}
 
 
 def from_gdb(hostport, elf=None, addr=None):

@@ -1,11 +1,12 @@
 /* The Ghazni Scope demo on Zephyr: the same story as the FreeRTOS demo
  * (examples/common/demo.c), with Zephyr's objects.
  *
- *   producer -> k_msgq "samples" -> consumer      queue fill, user values, text
+ *   producer -> k_msgq "samples" -> consumer      queue fill, user values, text, heap (k_malloc)
  *   low / mid / high + k_mutex "bus_lock"         priority inversion, bounded by inheritance
  *   k_sem "done"                                  low gives, high takes
  *   k_timer "tick20" every 20 ms (an interrupt)   gives k_sem "isr_sem" -> isr_handler
- *   controller                                    a state machine
+ *   controller -> k_event "flags" -> worker       bits, a state machine
+ *   worker -> k_fifo "jobs" -> printer            a job each time
  *
  * Zephyr's priorities: a lower number is more urgent.
  * MIT License - see LICENSE. */
@@ -16,6 +17,11 @@ K_MSGQ_DEFINE(samples, sizeof(uint32_t), 8, 4);
 K_MUTEX_DEFINE(bus_lock);
 K_SEM_DEFINE(done, 0, 4);
 K_SEM_DEFINE(isr_sem, 0, 1);
+K_EVENT_DEFINE(flags);
+K_FIFO_DEFINE(jobs);
+
+struct job { void *fifo_reserved; uint32_t n; };   /* k_fifo items start with a pointer for the kernel */
+static struct job job_pool[4];
 
 static void producer(void *a, void *b, void *c)
 {
@@ -34,10 +40,12 @@ static void consumer(void *a, void *b, void *c)
 	for (;;) {
 		uint32_t v;
 		k_msgq_get(&samples, &v, K_FOREVER);
+		void *buf = k_malloc(64 + v % 4 * 64);
 		if (v % 50 == 0)
 			scope_printf(2, "sample %u processed", v);
 		k_sleep(K_MSEC(2));                         /* slower than bursts: the queue fills (Zephyr
 		                                               rounds a sleep up a tick: ~3 ms) */
+		k_free(buf);
 	}
 }
 
@@ -87,7 +95,28 @@ static void controller(void *a, void *b, void *c)
 	static const char *const st[] = { "IDLE", "MEASURE", "SEND" };
 	for (unsigned k = 0;; k++) {
 		scope_state(1, st[k % 3]);
+		if (k % 3 == 2)
+			k_event_post(&flags, 0x3);
 		k_sleep(K_MSEC(40));
+	}
+}
+
+static void worker(void *a, void *b, void *c)
+{
+	for (uint32_t n = 0;; n++) {
+		k_event_wait(&flags, 0x3, true, K_FOREVER);   /* true: clear the bits first, then wait */
+		k_busy_wait(2000);
+		job_pool[n % 4].n = n;
+		k_fifo_put(&jobs, &job_pool[n % 4]);
+	}
+}
+
+static void printer(void *a, void *b, void *c)
+{
+	for (;;) {
+		struct job *j = k_fifo_get(&jobs, K_FOREVER);
+		if (j->n % 10 == 0)
+			scope_printf(4, "job %u printed", j->n);
 	}
 }
 
@@ -111,12 +140,15 @@ K_THREAD_DEFINE(t_mid, 1024, mid, NULL, NULL, NULL, 6, 0, 0);
 K_THREAD_DEFINE(t_high, 1024, high, NULL, NULL, NULL, 5, 0, 0);
 K_THREAD_DEFINE(t_controller, 1024, controller, NULL, NULL, NULL, 8, 0, 0);
 K_THREAD_DEFINE(t_isr_handler, 1024, isr_handler, NULL, NULL, NULL, 4, 0, 0);
+K_THREAD_DEFINE(t_worker, 1024, worker, NULL, NULL, NULL, 7, 0, 0);
+K_THREAD_DEFINE(t_printer, 1024, printer, NULL, NULL, NULL, 8, 0, 0);
 
 int main(void)
 {
 	static const struct { k_tid_t t; const char *n; } names[] = {
 		{ t_producer, "producer" }, { t_consumer, "consumer" }, { t_low, "low" }, { t_mid, "mid" },
 		{ t_high, "high" }, { t_controller, "controller" }, { t_isr_handler, "isr_handler" },
+		{ t_worker, "worker" }, { t_printer, "printer" },
 	};
 	for (unsigned i = 0; i < ARRAY_SIZE(names); i++)
 		k_thread_name_set(names[i].t, names[i].n);
@@ -124,6 +156,8 @@ int main(void)
 	scope_name_object(&bus_lock, "bus_lock");
 	scope_name_object(&done, "done");
 	scope_name_object(&isr_sem, "isr_sem");
+	scope_name_object(&flags, "flags");
+	scope_name_object(&jobs, "jobs");
 #if defined(CONFIG_ARCH_POSIX)
 	scope_isr_name(0, "sys_clock");             /* native_sim's timer interrupt */
 #elif defined(CONFIG_CPU_CORTEX_M)

@@ -14,6 +14,8 @@ ghazni-scope --check and check what the Scope saw.
     tests/run_freertos.py esp32c3   ESP32-C3 (RISC-V, one CPU), the same way
     tests/run_freertos.py zephyr    Zephyr (examples/zephyr) as a Linux program (native_sim):
                                     needs ZEPHYR_BASE (a Zephyr tree) and its Python packages
+    tests/run_freertos.py zephyr-m3 the same on Cortex-M3 in QEMU: also ZEPHYR_SDK_INSTALL_DIR
+                                    (the ARM toolchain) and ZMODS (the cmsis module)
     tests/run_freertos.py           all of them (skipped where the tools are missing)
 """
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -148,6 +150,74 @@ def verify(s, target):
               and 4 in fill, fill[:12])
 
 
+def zephyr_verify(s, tag, irq, native=True):
+    """the Zephyr demo (examples/zephyr): irq = the system clock's interrupt number"""
+    if not s:
+        check(f"{tag}: the stream started", False, "no summary")
+        return
+    names = {v["name"]: int(k) for k, v in s["tasks"].items()}
+    c, o = s["counters"], s["objects"]
+    check(f"{tag}: stream from Zephyr, events and no loss",
+          s["os"] == "Zephyr" and c["events"] > 5000 and c["lost"] == 0 and c["gaps"] == 0, (s["os"], c))
+    check(f"{tag}: threads named (idle and the boot's dummy thread not among them)",
+          {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "worker", "printer", "tracer",
+           "main"} >= set(names)
+          >= {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "worker", "printer", "tracer"},
+          sorted(names))
+    check(f"{tag}: priorities carried as 127 - Zephyr's (higher = more urgent)",
+          {k: s["tasks"][str(v)]["prio"] for k, v in names.items() if k in ("high", "low", "isr_handler")}
+          == {"high": 122, "low": 118, "isr_handler": 123}, {k: s["tasks"][str(v)]["prio"] for k, v in names.items()})
+    kinds = dict(zip(o["notifications"], o["ntfn_kinds"]))
+    check(f"{tag}: k_msgq, k_mutex and k_sem with their names and kinds",
+          {k: kinds.get(k) for k in ("samples", "bus_lock", "done", "isr_sem")}
+          == {"samples": "queue", "bus_lock": "mutex", "done": "semaphore", "isr_sem": "semaphore"}, kinds)
+    obj = {n: i for i, n in enumerate(o["notifications"])}
+    blk = s["blocked"] + [x[:6] for x in s["open_blocked"]]
+    on = lambda t, n, st: any(b[0] == names[t] and b[4] == 2 and b[5] == obj[n] and b[3] == st for b in blk)
+    # native_sim: code takes no time, the consumer's ~3 ms sleeps lose to the bursts and the
+    # producer blocks on the full queue; on a CPU it may keep up
+    check(f"{tag}: blocking reasons: consumer on the queue, " + ("producer sending to it (full), " if native else "")
+          + "high on the mutex, isr_handler on its semaphore; sleeps",
+          on("consumer", "samples", 4) and (on("producer", "samples", 3) or not native) and on("high", "bus_lock", 4)
+          and on("isr_handler", "isr_sem", 4) and any(b[3] == 7 and b[0] == names["controller"] for b in blk),
+          [b for b in blk if b[4]][:8])
+    holds = [h for h in s["holds"] if h[0] == obj["bus_lock"]]
+    pr = [(p[1], p[2], p[3]) for p in s["prios"]]
+    check(f"{tag}: low holds bus_lock ~30 ms and inherits high's priority every cycle (9 -> 5 -> 9)",
+          any(h[1] == names["low"] and 0.025 < h[3] - h[2] < 0.06 for h in holds)
+          and pr.count((names["low"], 122, 118)) >= 4 and pr.count((names["low"], 118, 122)) >= 4, (holds[:3], pr[:4]))
+    q = [x[2] for x in s["semcount"] if x[1] == obj["samples"]]
+    comm = {(x[0], x[1], x[2]): x[3] for x in s["comm"]}
+    check(f"{tag}: queue fills and empties; flows producer -> samples -> consumer, "
+          "sys_clock interrupt -> isr_sem -> isr_handler (k_timer every 20 ms)",
+          q and max(q) == 8 and min(q) == 0 and comm.get((names["producer"], "ntfn", obj["samples"]), 0) > 1000
+          and comm.get((obj["samples"], "ntw", names["consumer"]), 0) > 100
+          and o["irqs"].get(str(irq)) == "sys_clock"
+          and abs(comm.get((irq, "isig", obj["isr_sem"]), 0) - s["now"] / 0.02) <= s["now"] / 0.02 * 0.1
+          and comm.get((obj["isr_sem"], "ntw", names["isr_handler"]), 0) >= s["now"] / 0.02 * 0.9,
+          (q and (max(q), min(q)), o["irqs"], {k: v for k, v in comm.items() if v > 50}))
+    # k_event and k_fifo
+    ok = kinds.get("flags") == "event group" and kinds.get("jobs") == "queue"
+    flows = [comm.get(k, 0) for k in ((names["controller"], "ntfn", obj.get("flags")), (obj.get("flags"), "ntw", names["worker"]),
+                                      (names["worker"], "ntfn", obj.get("jobs")), (obj.get("jobs"), "ntw", names["printer"]))]
+    check(f"{tag}: k_event flags (controller -> worker, waiting for bits) and k_fifo jobs (worker -> printer)",
+          ok and on("worker", "flags", 6) and on("printer", "jobs", 4) and min(flows) >= s["now"] / 0.12 * 0.8
+          and any(t.startswith("job ") for t in (x[3] for x in s["texts"])),
+          (kinds.get("flags"), kinds.get("jobs"), flows, round(s["now"] / 0.12)))
+    hp = s["heap_now"].get(str(names["consumer"]))
+    sizes = {x[3] for x in s["heap_live"]} | {abs(x[2]) for x in s["heap"] if x[1] == names["consumer"]}
+    check(f"{tag}: heap (k_malloc / k_free): consumer's blocks of 64..256 bytes, all freed, no warnings",
+          hp is not None and hp[1] >= 64 and not s["heap_warn"] and len(s["heap"]) > 100,
+          (hp, s["heap_warn"][:3], len(s["heap"]), sorted(sizes)[:8]))
+    texts = [t[3] for t in s["texts"]]
+    tab = {r["name"]: r for r in s["table"]}
+    check(f"{tag}: text, state machine, user values; statistics: busy-wait CPU time and stack use",
+          any(t.startswith("sample ") for t in texts) and any("waited" in t for t in texts)
+          and {x[3] for x in s["states"]} >= {"IDLE", "MEASURE", "SEND"} and len(s["users"]) > 10
+          and tab["low"]["cpu_ms"] > 100 and tab["consumer"]["stack"][0] > 0,
+          (texts[:2], {k: (v["cpu_ms"], v["stack"]) for k, v in tab.items()}))
+
+
 def live_stream(cmd, secs):
     """The browser's view of the stream: the full snapshot plus the live deltas
     -> (events, run segments) as the page would hold them, and a full snapshot after."""
@@ -192,7 +262,7 @@ def make(d, *args):
     return r.returncode == 0
 
 
-targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "mps2-snapshot", "esp32", "esp32c3", "zephyr"]
+targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "mps2-snapshot", "esp32", "esp32c3", "zephyr", "zephyr-m3"]
 if "posix" in targets:
     print("=== FreeRTOS on Linux (POSIX port) ===")
     if make("freertos-posix"):
@@ -356,63 +426,53 @@ for chip in ("esp32", "esp32c3"):
                            shell=True, capture_output=True)
     else:
         check(f"{chip}: build", False)
-if "zephyr" in targets:
-    print("=== Zephyr (native_sim: Zephyr as a Linux program, simulated time) ===")
-    if not os.environ.get("ZEPHYR_BASE") or not shutil.which("cmake") or not shutil.which("ninja"):
-        print("  [SKIP] needs ZEPHYR_BASE (a Zephyr tree, its Python packages), cmake and ninja")
+for tag in ("zephyr", "zephyr-m3"):
+    if tag not in targets:
+        continue
+    m3 = tag == "zephyr-m3"
+    print("=== Zephyr on Cortex-M3 (QEMU lm3s6965evb) ===" if m3 else
+          "=== Zephyr (native_sim: Zephyr as a Linux program, simulated time) ===")
+    need = os.environ.get("ZEPHYR_BASE") and shutil.which("cmake") and shutil.which("ninja") and (
+        not m3 or (os.environ.get("ZEPHYR_SDK_INSTALL_DIR") and shutil.which(QEMU)))
+    if not need:
+        print("  [SKIP] needs ZEPHYR_BASE (a Zephyr tree, its Python packages), cmake and ninja"
+              + ("; ZEPHYR_SDK_INSTALL_DIR (the ARM toolchain), qemu-system-arm, ZMODS (cmsis)" if m3 else ""))
         if sys.argv[1:]:
             fails += 1
-    elif make("zephyr"):
-        exe = os.path.join(ROOT, "examples", "zephyr", "build", "zephyr", "zephyr.exe")
-        s = scope(f"{exe} --stop_at=12", 6)
-        if not s:
-            check("zephyr: the stream started", False, "no summary")
+    elif make("zephyr", *(["BOARD=qemu_cortex_m3", "ZMODS=" + os.environ.get("ZMODS", "")] if m3 else [])):
+        zx = os.path.join(ROOT, "examples", "zephyr")
+        if m3:
+            s = scope(f"{QEMU} -cpu cortex-m3 -machine lm3s6965evb -display none -monitor none "
+                      f"-serial stdio -kernel {zx}/build-qemu_cortex_m3/zephyr/zephyr.elf", 6)
         else:
-            names = {v["name"]: int(k) for k, v in s["tasks"].items()}
-            c, o = s["counters"], s["objects"]
-            check("zephyr: stream from Zephyr, events and no loss",
-                  s["os"] == "Zephyr" and c["events"] > 5000 and c["lost"] == 0 and c["gaps"] == 0, (s["os"], c))
-            check("zephyr: threads named (idle and the boot's dummy thread not among them)",
-                  {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "tracer", "main"} >= set(names)
-                  >= {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "tracer"}, sorted(names))
-            check("zephyr: priorities carried as 127 - Zephyr's (higher = more urgent)",
-                  {k: s["tasks"][str(v)]["prio"] for k, v in names.items() if k in ("high", "low", "isr_handler")}
-                  == {"high": 122, "low": 118, "isr_handler": 123}, {k: s["tasks"][str(v)]["prio"] for k, v in names.items()})
-            kinds = dict(zip(o["notifications"], o["ntfn_kinds"]))
-            check("zephyr: k_msgq, k_mutex and k_sem with their names and kinds",
-                  {k: kinds.get(k) for k in ("samples", "bus_lock", "done", "isr_sem")}
-                  == {"samples": "queue", "bus_lock": "mutex", "done": "semaphore", "isr_sem": "semaphore"}, kinds)
-            obj = {n: i for i, n in enumerate(o["notifications"])}
-            blk = s["blocked"] + [x[:6] for x in s["open_blocked"]]
-            on = lambda t, n, st: any(b[0] == names[t] and b[4] == 2 and b[5] == obj[n] and b[3] == st for b in blk)
-            check("zephyr: blocking reasons: consumer on the queue, producer sending to it (full), high on the mutex, "
-                  "isr_handler on its semaphore; sleeps",
-                  on("consumer", "samples", 4) and on("producer", "samples", 3) and on("high", "bus_lock", 4)
-                  and on("isr_handler", "isr_sem", 4) and any(b[3] == 7 and b[0] == names["controller"] for b in blk),
-                  [b for b in blk if b[4]][:8])
-            holds = [h for h in s["holds"] if h[0] == obj["bus_lock"]]
-            pr = [(p[1], p[2], p[3]) for p in s["prios"]]
-            check("zephyr: low holds bus_lock ~30 ms and inherits high's priority every cycle (9 -> 5 -> 9)",
-                  any(h[1] == names["low"] and 0.025 < h[3] - h[2] < 0.06 for h in holds)
-                  and pr.count((names["low"], 122, 118)) >= 4 and pr.count((names["low"], 118, 122)) >= 4, (holds[:3], pr[:4]))
-            q = [x[2] for x in s["semcount"] if x[1] == obj["samples"]]
-            comm = {(x[0], x[1], x[2]): x[3] for x in s["comm"]}
-            check("zephyr: queue fills and empties; flows producer -> samples -> consumer, "
-                  "sys_clock interrupt -> isr_sem -> isr_handler (k_timer every 20 ms)",
-                  q and max(q) == 8 and min(q) == 0 and comm.get((names["producer"], "ntfn", obj["samples"]), 0) > 1000
-                  and comm.get((obj["samples"], "ntw", names["consumer"]), 0) > 100
-                  and o["irqs"].get("0") == "sys_clock"
-                  and abs(comm.get((0, "isig", obj["isr_sem"]), 0) - s["now"] / 0.02) <= s["now"] / 0.02 * 0.1
-                  and comm.get((obj["isr_sem"], "ntw", names["isr_handler"]), 0) >= s["now"] / 0.02 * 0.9,
-                  (q and (max(q), min(q)), o["irqs"], {k: v for k, v in comm.items() if v > 50}))
-            texts = [t[3] for t in s["texts"]]
+            s = scope(f"{zx}/build-native_sim_native_64/zephyr/zephyr.exe --stop_at=12", 6)
+        zephyr_verify(s, tag, 15 if m3 else 0, not m3)
+        if m3:                          # a snapshot through QEMU's GDB server (--snapshot-gdb)
+            import socket
+            so = socket.socket(); so.bind(("127.0.0.1", 0)); gport = so.getsockname()[1]; so.close()
+            elf = f"{zx}/build-qemu_cortex_m3/zephyr/zephyr.elf"
+            q = subprocess.Popen(QEMU.split() + ["-cpu", "cortex-m3", "-machine", "lm3s6965evb", "-display", "none",
+                                  "-monitor", "none", "-serial", "null", "-gdb", f"tcp:127.0.0.1:{gport}", "-kernel", elf],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(2.5)
+                z = scope(None, 0, ["--snapshot-gdb", f"127.0.0.1:{gport}", "--elf", elf])
+            finally:
+                q.kill()
+                q.wait()
+            zn = {v["name"] for v in z["tasks"].values()} if z else set()
+            zk = dict(zip(z["objects"]["notifications"], z["objects"]["ntfn_kinds"])) if z else {}
+            check("zephyr-m3: snapshot through QEMU's GDB server: the ring's 2048 events, thread names, objects",
+                  z and z["os"] == "Zephyr" and z["counters"]["events"] == 2048 and {"producer", "consumer", "tracer"} <= zn
+                  and zk.get("samples") == "queue" and zk.get("bus_lock") == "mutex" and len(z["segments"]) > 100,
+                  z and (z["os"], z["counters"], sorted(zn), zk))
+        if s and m3:                    # real time on a CPU: the code's own time shows
             tab = {r["name"]: r for r in s["table"]}
-            check("zephyr: text, state machine, user values; statistics: busy-wait CPU time and stack use",
-                  any(t.startswith("sample ") for t in texts) and any("waited" in t for t in texts)
-                  and {x[3] for x in s["states"]} >= {"IDLE", "MEASURE", "SEND"} and len(s["users"]) > 10
-                  and tab["low"]["cpu_ms"] > 100 and tab["consumer"]["stack"][0] > 0,
-                  (texts[:2], {k: (v["cpu_ms"], v["stack"]) for k, v in tab.items()}))
+            check("zephyr-m3: the threads' own CPU time (not zero as in native_sim), the tracer under 10 %",
+                  tab["consumer"]["cpu_ms"] > 0 and tab["consumer"]["max_run_ms"] > 0 and tab["tracer"]["cpu_ms"] > 0
+                  and tab["tracer"]["cpu_ms"] < 0.10 * s["now"] * 1000,     # ~5 %: uart_poll_out, byte by byte
+                  {k: (v["cpu_ms"], v["max_run_ms"]) for k, v in tab.items()})
     else:
-        check("zephyr: build", False)
+        check(f"{tag}: build", False)
 print("ALL PASS" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)
