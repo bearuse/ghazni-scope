@@ -50,3 +50,16 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           . /opt/esp/idf/export.sh
           python3 tests/run_freertos.py esp32
+
+  # ESP32-C3 (RISC-V, one CPU) in Espressif's QEMU, the same image
+  esp32c3:
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v5.3.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: ESP32-C3 demo built with ESP-IDF, run in QEMU, read by the tool
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . /opt/esp/idf/export.sh
+          python3 tests/run_freertos.py esp32c3

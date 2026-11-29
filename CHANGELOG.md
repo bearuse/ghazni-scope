@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.6.1
+
+**ESP32-C3** (RISC-V, CPU 1개)
+- 같은 컴포넌트로 돎(고친 곳 없음). 예제: `make -C examples/esp-idf CHIP=esp32c3 run`(Espressif의 `qemu-system-riscv32`)
+- 예제는 칩마다 빌드 폴더와 sdkconfig가 따로(`build-esp32/`, `build-esp32c3/`). 예전 `build/`, `sdkconfig`는 쓰지 않음
+- 데모는 CPU가 2개일 때만 `low`·`mid`·`high`를 CPU 1에 묶음
+- 시험 `tests/run_freertos.py esp32c3`(15가지 + CPU 1개) 와 CI 작업
+
 ## 0.6.0
 
 **CI에서 타이밍 시험** (매뉴얼 8.1절)

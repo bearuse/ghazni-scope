@@ -1,8 +1,10 @@
-# ESP32 (ESP-IDF)에 Ghazni Scope 붙이기
+# ESP32·ESP32-C3 (ESP-IDF)에 Ghazni Scope 붙이기
 
 ESP-IDF는 FreeRTOS를 품고 있지만 일반 FreeRTOS와 몇 가지가 다릅니다. 그래서 따로 준비한 **컴포넌트** `targets/esp-idf/ghazni_scope`를 씁니다. 프로젝트에 두 줄만 더하면 됩니다.
 
 ![ESP32: 두 CPU, 우선순위 상속](../screenshots/esp32-trace.png)
+
+같은 컴포넌트가 **ESP32**(Xtensa, CPU 2개)와 **ESP32-C3**(RISC-V, CPU 1개)에서 그대로 돕니다. 칩마다 고칠 것은 없습니다(CPU 수는 기록기가 ESP-IDF 설정에서 알아냄).
 
 위 그림은 이 저장소의 예제(`examples/esp-idf`)를 Espressif의 QEMU(ESP32, CPU 2개)에서 돌린 것입니다. 막대 안의 `C0`, `C1`은 어느 CPU에서 돌았는지입니다. `low`·`mid`·`high`는 CPU 1에 묶었고(같은 CPU여야 우선순위 역전이 생김), 나머지는 두 CPU를 오갑니다.
 
@@ -65,13 +67,22 @@ ESP-IDF가 만든 mutex(`mtx0`, `mtx19` …: newlib 잠금 등)도 객체 열에
 
 ```sh
 cd examples/esp-idf
-make            # ESP-IDF가 설치돼 있으면 그것으로, 없으면 Docker 이미지 espressif/idf:v5.3.2로 빌드
-make run        # Espressif의 QEMU(ESP32)에서 돌리고 http://localhost:8800
+make                    # ESP-IDF가 설치돼 있으면 그것으로, 없으면 Docker 이미지 espressif/idf:v5.3.2로 빌드
+make run                # Espressif의 QEMU(ESP32, CPU 2개)에서 돌리고 http://localhost:8800
+
+make CHIP=esp32c3       # ESP32-C3 (RISC-V, CPU 1개)
+make CHIP=esp32c3 run
 ```
 
-Docker만 있으면 됩니다(이미지 약 3 GB를 처음에 받음). QEMU는 ESP-IDF에 들어 있는 Espressif판을 씁니다(`examples/esp-idf/qemu.sh`).
+Docker만 있으면 됩니다(이미지 약 3 GB를 처음에 받음). QEMU는 ESP-IDF에 들어 있는 Espressif판을 씁니다(`examples/esp-idf/qemu.sh esp32` 또는 `qemu.sh esp32c3`: ESP32는 `qemu-system-xtensa`, C3는 `qemu-system-riscv32`).
+
+칩마다 빌드 폴더와 설정이 따로입니다: `build-esp32/`, `build-esp32c3/`(각자의 `sdkconfig`가 그 안에). 그래서 두 칩을 번갈아 빌드해도 서로 지우지 않습니다. 설정은 `sdkconfig.defaults`를 같이 쓰고, 한 칩에만 줄 것이 생기면 `sdkconfig.defaults.esp32c3`처럼 칩 이름을 붙인 파일에 넣으면 ESP-IDF가 그 칩에서만 더 읽습니다.
+
+예제에서 `low`·`mid`·`high`를 CPU 1에 묶는 것은 CPU가 2개일 때뿐입니다. C3에서는 모두 하나뿐인 CPU에서 돕니다.
 
 ## 4. 확인한 것과 아직 못 한 것
 
-- **확인함**: `tests/run_freertos.py esp32`가 QEMU의 ESP32(CPU 2개)에서 다른 예제와 똑같은 15가지(유실 0, 막힘 이유, mutex를 잡은 구간, 매 주기 우선순위 상속, 큐·세마포어 개수, 인터럽트, 통신 흐름, 힙, 스택 …)와, 두 CPU가 모두 태스크를 돌리고 CPU 1에 묶은 태스크는 CPU 1에서만 도는지를 확인합니다. 모두 통과했고 CI에서 돌립니다. ESP-IDF v5.3.2, ESP-IDF의 기본 FreeRTOS(IDF FreeRTOS)입니다.
-- **아직 못 함**: 실제 ESP32 보드. ESP32-S3, ESP32-C3(RISC-V, CPU 1개) 같은 다른 칩. menuconfig의 "Amazon SMP FreeRTOS" 선택. QEMU에서 Scope 자체 부하가 9~10 %로 나오는데(UART 드라이버), 실제 보드에서는 재 보지 않았습니다.
+- **확인함 (ESP32)**: `tests/run_freertos.py esp32`가 QEMU의 ESP32(CPU 2개)에서 다른 예제와 똑같은 15가지(유실 0, 막힘 이유, mutex를 잡은 구간, 매 주기 우선순위 상속, 큐·세마포어 개수, 인터럽트, 통신 흐름, 힙, 스택 …)와, 두 CPU가 모두 태스크를 돌리고 CPU 1에 묶은 태스크는 CPU 1에서만 도는지를 확인합니다.
+- **확인함 (ESP32-C3)**: `tests/run_freertos.py esp32c3`가 QEMU의 ESP32-C3(RISC-V, CPU 1개)에서 같은 15가지와, 스트림이 CPU 1개라고 알리고 모든 태스크가 CPU 0에서 도는지를 확인합니다.
+- 둘 다 모두 통과했고 CI에서 돕니다. ESP-IDF v5.3.2, ESP-IDF의 기본 FreeRTOS(IDF FreeRTOS)입니다.
+- **아직 못 함**: 실제 보드(ESP32, ESP32-C3 모두). QEMU가 없는 다른 칩(ESP32-S3, C6 등): 같은 방식이라 될 것으로 보지만 돌려 보지 않았습니다. menuconfig의 "Amazon SMP FreeRTOS" 선택. QEMU에서 Scope 자체 부하가 9~10 %로 나오는데(UART 드라이버), 실제 보드에서는 재 보지 않았습니다.

@@ -26,6 +26,9 @@
 #include "demo.h"
 #ifdef ESP_PLATFORM
 #include "scope_freertos.h"                /* the API (elsewhere FreeRTOSConfig.h brings it) */
+#include "sdkconfig.h"
+#endif
+#if defined( ESP_PLATFORM ) && CONFIG_FREERTOS_NUMBER_OF_CORES > 1
 /* two CPUs: low, mid and high share CPU 1, or there is no inversion to see */
 #define CREATE_ON_ONE(f, n, p)  xTaskCreatePinnedToCore(f, n, DEMO_STACK, NULL, p, NULL, 1)
 #else

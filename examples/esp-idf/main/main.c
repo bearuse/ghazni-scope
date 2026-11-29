@@ -1,7 +1,8 @@
-/* The FreeRTOS demo (../../common/demo.c) on ESP32 (two CPUs) with Ghazni
- * Scope: a hardware timer interrupts every 20 ms (the demo's ISR), the
+/* The FreeRTOS demo (../../common/demo.c) on ESP32 (two CPUs) or ESP32-C3
+ * (RISC-V, one CPU) with Ghazni Scope: a hardware timer interrupts every 20 ms (the demo's ISR), the
  * stream goes out on UART0. MIT License - see LICENSE. */
 #include <stdio.h>
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gptimer.h"
@@ -15,7 +16,7 @@ static bool IRAM_ATTR on_timer(gptimer_handle_t t, const gptimer_alarm_event_dat
 
 void app_main(void)
 {
-    printf("[demo] FreeRTOS demo for Ghazni Scope (ESP32)\n");
+    printf("[demo] FreeRTOS demo for Ghazni Scope (" CONFIG_IDF_TARGET ")\n");
     demo_start();
     gptimer_handle_t t;
     gptimer_config_t c = { .clk_src = GPTIMER_CLK_SRC_DEFAULT, .direction = GPTIMER_COUNT_UP,
