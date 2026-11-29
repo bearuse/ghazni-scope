@@ -534,6 +534,49 @@ make -C examples/freertos-mps2 run-snapshot
 
 `tests/run_freertos.py mps2-snapshot`이 이 두 가지(도는 보드의 스냅숏, 멈춘 보드의 사후 분석)를 확인합니다. ESP32(CPU 2개)는 Espressif QEMU의 GDB 서버로 손으로 한 번 해 봤습니다(두 CPU의 링을 합쳐 읽음; 자동 시험은 아님). 실제 프로브(J-Link, ST-Link, ESP32의 OpenOCD)로는 아직 해 보지 않았습니다.
 
+### 8.3 두 기록 비교하기 (고치기 전과 후)
+
+펌웨어를 고친 뒤 "더 빨라졌나, 어디가 느려졌나"를 숫자로 봅니다. 고치기 전과 후에 같은 시간만큼 기록해 두고(`--record` 또는 화면의 `기록 저장`, 스냅숏도 됨):
+
+```sh
+ghazni-scope --compare before.gzscope after.gzscope
+ghazni-scope --compare before.gzscope after.gzscope --changed            # 5 % 넘게 달라진 것만
+ghazni-scope --compare before.gzscope after.gzscope --max-regress 20     # CI: 20 % 넘게 나빠지면 종료 코드 3
+```
+
+출력은 이렇게 생겼습니다(앞 숫자 = 전, 뒤 숫자 = 후):
+
+```
+                                  before.gzscope  after.gzscope  change
+recording                                 3.387s         3.380s
+task consumer
+  exec max ms                              2.646          0.869  -67 %
+task producer
+  exec max ms                              0.260          1.359  +423 %  << worse
+isr tick20
+  handler max us                           4.000          6.000  +50 %
+worse by more than 20 %: 1
+  task producer: exec_max_ms 0.260 -> 1.359 (+423 %)
+```
+
+| 비교하는 것 | 뜻 |
+|---|---|
+| CPU % | 기록 시간 중 그 태스크가 돈 비율(실행 구간으로 계산하므로 스냅숏도 됨) |
+| runs/s | 초당 실행된 횟수(두 기록의 길이가 달라도 비교되도록 초당으로) |
+| exec avg/max ms | 한 번 깨어나 다시 멈출 때까지 CPU를 쓴 시간(Actor Instances의 실행 시간) |
+| resp avg/max ms | 깨어나야 할 때부터 일을 마치고 멈출 때까지(응답 시간) |
+| wake lat avg/max ms | 준비된 뒤 실제로 CPU를 받을 때까지(깨어남 지연) |
+| heap peak B | 그 태스크가 한때 가장 많이 잡고 있던 힙 |
+| 인터럽트: per s, handler avg/max us | 초당 횟수, 처리 시간 |
+| 객체: sent/given per s, received/taken per s | 초당 보냄·줌, 받음·가져감 |
+
+- 태스크·인터럽트·객체는 **이름으로** 짝을 짓습니다. 한쪽에만 있는 것은 `only in before/after`로 나옵니다.
+- `--max-regress 20`은 태스크의 최대 응답·실행·깨어남 시간과 CPU %, 인터럽트의 최대 처리 시간 중 하나라도 20 %보다 더 나빠지면 그 줄에 `<< worse`를 붙이고 종료 코드 3으로 끝납니다. 아주 작은 차이(0.05 ms, CPU 0.5 %p, 2 µs 이하)는 잡음으로 보고 세지 않습니다.
+- `--json 파일`로 모든 숫자를 남깁니다.
+- 종료 코드: 0 비슷하거나 좋아짐, 3 나빠짐(`--max-regress`), 2 파일을 읽을 수 없음.
+
+> **주의**: 최대값은 한 번만 튀어도 바뀝니다. Linux 위의 FreeRTOS(POSIX 예제)는 Linux 스케줄러 때문에 같은 프로그램을 두 번 돌려도 위의 예처럼 크게 달라질 수 있습니다. 실제 보드나 QEMU에서, 충분히 길게(수십 초) 기록해 비교하세요. 평균(avg)이 더 안정적입니다.
+
 ## 9. 사용자 이벤트: 내 코드의 값과 상태 보기
 
 RTOS 이벤트만으로는 알 수 없는 것(센서 값, 처리한 개수, 내 프로그램의 상태)을 직접 남길 수 있습니다.
@@ -597,6 +640,7 @@ ghazni-scope [연결 하나] [옵션 ...]
 | `--rtt-gdb 호스트:포트` | GDB 서버로 RTT 버퍼를 읽음. `--elf 앱.elf` 또는 `--rtt-addr 0x20000008`, `--rtt-channel 이름|번호`(기본 Scope), `--rtt-poll 밀리초`(기본 10) |
 | `--exec "명령"` | 그 프로그램의 표준 출력을 받음 |
 | `--replay 파일` | 저장한 기록을 봄 |
+| `--compare 전 후` | 두 기록을 태스크·인터럽트·객체별로 비교(8.3절). `--changed`(5 % 넘게 달라진 것만), `--max-regress 퍼센트`(나빠지면 종료 코드 3), `--json 파일` |
 | `--snapshot-gdb 호스트:포트` | 스트림 없이: GDB 서버로 보드를 잠깐 멈추고 링의 마지막 이벤트를 읽어 보여 줌(8.2절). `--elf 앱.elf` 또는 `--snapshot-addr 주소`. `--record 파일`이면 파일로도 |
 | `--qemu ELF [--smp N]`, `--net 주소` 등 | Ghazni 전용 (Ghazni 문서) |
 
