@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""docs/MANUAL.md -> a print-ready HTML page (cover, one chapter per page,
-Korean fonts), for print_pdf.js. Needs the 'markdown' package
-(pip install markdown). Used by: make manual-pdf."""
+"""docs/MANUAL.md (or, with --lang en, docs/MANUAL.en.md) -> a print-ready
+HTML page (cover, one chapter per page, Korean fonts), for print_pdf.js.
+Needs the 'markdown' package (pip install markdown). Used by: make manual-pdf.
+    manual_html.py [--lang ko|en] out.html"""
 import datetime, os, re, sys
 import markdown
 
@@ -48,8 +49,16 @@ def gfm(md):
     return "\n".join(out)
 
 
-def main(out):
-    src = open(os.path.join(ROOT, "docs", "MANUAL.md"), encoding="utf-8").read()
+COVER = {
+    "ko": ("사용 매뉴얼", "실시간 운영체제를 브라우저로 들여다보기<br>FreeRTOS · ESP32 (ESP-IDF) · Zephyr · Ghazni", "01-trace-view.png"),
+    "en": ("User Manual", "A live look into a real-time operating system, in a browser<br>FreeRTOS · ESP32 (ESP-IDF) · Zephyr · Ghazni",
+           "en-trace-view.png"),
+}
+
+
+def main(out, lang="ko"):
+    src = open(os.path.join(ROOT, "docs", "MANUAL.md" if lang == "ko" else f"MANUAL.{lang}.md"), encoding="utf-8").read()
+    cover_title, cover_sub, cover_shot = COVER[lang]
     sys.path.insert(0, ROOT)
     from ghazni_scope import __version__
     title, _, body = src.partition("\n")
@@ -77,13 +86,13 @@ def main(out):
     today = datetime.date.today().isoformat()
     css = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "manual.css"), encoding="utf-8").read()
     page = f"""<!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><title>{title}</title><style>{css}</style></head>
+<html lang="{lang}"><head><meta charset="utf-8"><title>{title}</title><style>{css}</style></head>
 <body>
 <section class="cover">
   <div class="mark">Ghazni Scope</div>
-  <h1 class="title">사용 매뉴얼</h1>
-  <p class="sub">실시간 운영체제를 브라우저로 들여다보기<br>FreeRTOS · ESP32 (ESP-IDF) · Ghazni</p>
-  <img class="shot" src="file://{os.path.join(ROOT, 'screenshots', '01-trace-view.png')}">
+  <h1 class="title">{cover_title}</h1>
+  <p class="sub">{cover_sub}</p>
+  <img class="shot" src="file://{os.path.join(ROOT, 'screenshots', cover_shot)}">
   <p class="ver">ghazni-scope {__version__} · {today}<br>https://github.com/bearuse/ghazni-scope · MIT License</p>
 </section>
 <section class="lead">{lead}</section>
@@ -94,4 +103,7 @@ def main(out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "manual.html")
+    args, lang = sys.argv[1:], "ko"
+    if args[:1] == ["--lang"]:
+        lang, args = args[1], args[2:]
+    main(args[0] if args else "manual.html", lang)

@@ -5,7 +5,7 @@
 #   make demo          FreeRTOS demo on Linux, live view at http://localhost:8800
 #   make demo-m3       the same on Cortex-M3 (QEMU mps2-an385; needs clang, ld.lld, qemu-system-arm)
 #   make install       pipx install --force . (the ghazni-scope command)
-#   make manual-pdf    docs/pdf/Ghazni-Scope-Manual.pdf from docs/MANUAL.md (pip install markdown; node + playwright)
+#   make manual-pdf    docs/pdf/Ghazni-Scope-Manual.pdf from docs/MANUAL.md, .en.pdf from MANUAL.en.md (pip install markdown; node + playwright)
 test: test-host
 	python3 tests/run_freertos.py
 
@@ -30,6 +30,8 @@ manual-pdf:
 	@mkdir -p build
 	python3 tools/pdf/manual_html.py build/manual.html
 	node tools/pdf/print_pdf.js build/manual.html docs/pdf/Ghazni-Scope-Manual.pdf
+	python3 tools/pdf/manual_html.py --lang en build/manual.en.html
+	node tools/pdf/print_pdf.js build/manual.en.html docs/pdf/Ghazni-Scope-Manual.en.pdf "Ghazni Scope User Manual"
 
 install:
 	pipx install --force .
