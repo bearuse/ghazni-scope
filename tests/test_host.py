@@ -366,4 +366,50 @@ check("snapshot: the wrapped ring's last 8 (oldest first) and the other CPU's 3,
       and min(e[0] for e in evs if e[2] == 0) == 1030 and info["events"] == 11 and info["flight_recorder"],
       (evs[:4], info))
 
+# ---- --compare: two hand-made recordings, task "work" runs 1 ms then 3 ms
+# every 10 ms; matched by name, rates per second, --max-regress exit codes
+print("=== compare: two recordings ===")
+import subprocess, tempfile, json as _json              # noqa: E402
+from ghazni_scope.snapshot import wire                  # noqa: E402
+def recording(path, run_ms, extra_task=False):
+    names = ["work", "other"] + (["new"] if extra_task else [])
+    h = bytearray(b"H" + bytes([3, 1, len(names), 0, 1, 0, 0]) + struct.pack("<Q", 1000000))
+    for i, n in enumerate(names):
+        h += bytes([i, 2, 0, 0]) + n.encode().ljust(16, b"\0")
+    evs = []
+    for k in range(100):                    # 1 s: work runs, sleeps (7); other runs 0.5 ms
+        t = 10000 * k
+        evs += [(t, 1, 0, 0xFF, 0, 2), (t + run_ms * 1000, 1, 0, 0, 1, 7), (t + run_ms * 1000 + 500, 1, 0, 1, 0xFF, 7)]
+        if extra_task:                      # "new" runs too, only in this recording
+            evs += [(t + run_ms * 1000 + 600, 1, 0, 0xFF, 2, 2), (t + run_ms * 1000 + 700, 1, 0, 2, 0xFF, 7)]
+    f = bytearray(b"E" + struct.pack("<QHxI", 0, len(evs), 0))
+    for e in evs:
+        f += struct.pack("<QBBBBI", e[0], e[1], e[2], e[3], e[4], e[5])
+    with open(path, "wb") as fh:
+        fh.write(wire(bytes(h)) + wire(b"O" + bytes([0, 0, 0])) + wire(bytes(f)))
+with tempfile.TemporaryDirectory() as tmp:
+    r1, r3, r4 = (os.path.join(tmp, n) for n in ("one.gzscope", "three.gzscope", "plus.gzscope"))
+    recording(r1, 1); recording(r3, 3); recording(r4, 1, extra_task=True)
+    from ghazni_scope.compare import load, metrics, compare as cmp
+    ma, mb = metrics(load(r1)), metrics(load(r3))
+    rows, bad = cmp(ma, mb, 20)
+    w = mb["tasks"]["work"]
+    check("compare: per task from the run segments: CPU %, runs per second, execution time",
+          abs(ma["tasks"]["work"]["cpu_pct"] - 10) < 0.5 and abs(w["cpu_pct"] - 30) < 1.5
+          and abs(w["exec_max_ms"] - 3) < 0.01 and 90 <= w["runs_per_s"] <= 101, (ma["tasks"]["work"], w))
+    check("compare: 1 ms -> 3 ms is worse by more than 20 % (execution, CPU); the other task is not",
+          any(b.startswith("task work: exec_max_ms") for b in bad) and any("work: cpu_pct" in b for b in bad)
+          and not any("other" in b for b in bad), bad)
+    tool = [sys.executable, "-m", "ghazni_scope"]
+    env = dict(os.environ, PYTHONPATH=ROOT) if not os.environ.get("SCOPE_INSTALLED") else dict(os.environ)
+    run = lambda *x: subprocess.run(tool + list(x), capture_output=True, text=True, env=env, timeout=60)
+    js = os.path.join(tmp, "c.json")
+    p_same, p_worse = run("--compare", r1, r1, "--max-regress", "20%"), run("--compare", r1, r3, "--max-regress", "20", "--json", js)
+    p_bad, p_new = run("--compare", r1, os.path.join(tmp, "none")), run("--compare", r1, r4, "--max-regress", "20")
+    jd = _json.load(open(js)) if os.path.exists(js) else {}
+    check("compare: exit 0 alike, 3 worse (with --json), 2 unreadable; a task only in one side is listed",
+          (p_same.returncode, p_worse.returncode, p_bad.returncode, p_new.returncode) == (0, 3, 2, 0)
+          and "<< worse" in p_worse.stdout and len(jd.get("worse", [])) >= 2 and "only in after" in p_new.stdout,
+          (p_same.returncode, p_worse.returncode, p_bad.returncode, p_new.returncode, p_bad.stderr[-200:], p_new.stdout[-300:]))
+
 sys.exit(1 if fails else 0)

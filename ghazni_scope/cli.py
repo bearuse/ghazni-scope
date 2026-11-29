@@ -448,6 +448,33 @@ def summary(model):
     return s
 
 
+def compare_main(a):
+    """--compare BEFORE AFTER: 0 alike or better, 3 worse than --max-regress, 2 unreadable."""
+    from .compare import load, metrics, compare, report
+    try:
+        ma, mb = (metrics(load(p)) for p in a.compare)
+        lim = float(a.max_regress.rstrip("% ")) if a.max_regress else None
+    except (OSError, ValueError) as e:
+        print(f"ghazni scope: compare: {e}", file=sys.stderr)
+        return 2
+    for p, m in zip(a.compare, (ma, mb)):
+        if not m["tasks"]:
+            print(f"ghazni scope: compare: {p}: no task ran (not a recording?)", file=sys.stderr)
+            return 2
+    rows, bad = compare(ma, mb, lim)
+    print(report(ma, mb, rows, [os.path.basename(p) for p in a.compare], a.changed))
+    if lim is not None:
+        print(f"worse by more than {lim:g} %: " + ("none" if not bad else str(len(bad))))
+        for b in bad:
+            print("  " + b)
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump({"before": ma, "after": mb, "max_regress": lim, "worse": bad,
+                       "rows": [dict(zip(("section", "name", "metric", "before", "after", "change_pct", "worse"), r))
+                                for r in rows]}, f, indent=1)
+    return 3 if bad else 0
+
+
 def fail_on_results(conds, s, streamed):
     """--fail-on: one result per condition, from the --check summary."""
     by_text = {t["text"]: t for t in s.get("triggers", [])}
@@ -509,6 +536,12 @@ def main():
     ap.add_argument("--rtt-gdb", metavar="HOST:PORT",
                     help="read the stream from an RTT buffer through a GDB server (OpenOCD :3333, "
                          "J-Link GDB Server :2331, pyOCD, QEMU -gdb); docs/RTT.md")
+    ap.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"),
+                    help="two recordings side by side (per task, interrupt and object; matched by name), "
+                         "no web view; --max-regress PCT exits with 3 if a task's worst response, execution "
+                         "or wake-up time, its CPU %% or an interrupt's handler time got worse by more")
+    ap.add_argument("--max-regress", metavar="PCT", help="with --compare: e.g. 20 or 20%%")
+    ap.add_argument("--changed", action="store_true", help="with --compare: only what changed by 5 %% or more")
     ap.add_argument("--snapshot-gdb", metavar="HOST:PORT",
                     help="no stream: stop the target through a GDB server, read the recorder's last events "
                          "(and names) from its RAM, let it run on, and show them (a crash, a board without "
@@ -537,6 +570,10 @@ def main():
     ap.add_argument("--json", metavar="FILE", help="with --check: write the summary as JSON")
     ap.add_argument("--junit", metavar="FILE", help="with --check: write the --fail-on results as JUnit XML")
     a = ap.parse_args()
+    if a.compare:
+        return compare_main(a)
+    if a.max_regress or a.changed:
+        ap.error("--max-regress and --changed go with --compare BEFORE AFTER")
     if a.snapshot_gdb:                  # read once, then it is a recording like any other
         from .snapshot import from_gdb
         try:
