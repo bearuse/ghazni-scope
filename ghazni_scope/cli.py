@@ -509,7 +509,13 @@ def main():
     ap.add_argument("--rtt-gdb", metavar="HOST:PORT",
                     help="read the stream from an RTT buffer through a GDB server (OpenOCD :3333, "
                          "J-Link GDB Server :2331, pyOCD, QEMU -gdb); docs/RTT.md")
-    ap.add_argument("--elf", help="the target's ELF: where the RTT control block is (_SEGGER_RTT)")
+    ap.add_argument("--snapshot-gdb", metavar="HOST:PORT",
+                    help="no stream: stop the target through a GDB server, read the recorder's last events "
+                         "(and names) from its RAM, let it run on, and show them (a crash, a board without "
+                         "UART); with --elf. --record FILE keeps it")
+    ap.add_argument("--snapshot-addr", help="scope_snap's address, without --elf")
+    ap.add_argument("--elf", help="the target's ELF: where the RTT control block (_SEGGER_RTT) or the "
+                                  "snapshot block (scope_snap) is")
     ap.add_argument("--rtt-addr", help="the RTT control block's address, without --elf (e.g. 0x20000008)")
     ap.add_argument("--rtt-channel", default="Scope", help="RTT up-buffer: its name or number (default Scope)")
     ap.add_argument("--rtt-poll", type=float, default=10, metavar="MS", help="how often to read the buffer (ms)")
@@ -531,6 +537,26 @@ def main():
     ap.add_argument("--json", metavar="FILE", help="with --check: write the summary as JSON")
     ap.add_argument("--junit", metavar="FILE", help="with --check: write the --fail-on results as JUnit XML")
     a = ap.parse_args()
+    if a.snapshot_gdb:                  # read once, then it is a recording like any other
+        from .snapshot import from_gdb
+        try:
+            data, info = from_gdb(a.snapshot_gdb, a.elf, int(a.snapshot_addr, 0) if a.snapshot_addr else None)
+        except (OSError, EOFError, ValueError) as e:
+            sys.exit(f"ghazni scope: snapshot: {e}")
+        path, keep = a.record, bool(a.record)
+        if not path:
+            import tempfile
+            fd, path = tempfile.mkstemp(prefix="scope-snapshot-", suffix=".gzscope")
+            os.close(fd)
+        with open(path, "wb") as f:
+            f.write(data)
+        a.replay, a.record = path, None
+        print(f"snapshot: {info['events']} events over the last {info['span_s']:.3f} s (up to {info['last_s']:.3f} s "
+              f"on the target's clock), {info['tasks']} tasks, "
+              f"{info['objects']} objects, {info['cpus']} CPU(s)"
+              + (" (flight recorder)" if info["flight_recorder"] else "")
+              + (f"; saved as {path}" if keep else ""),
+              file=sys.stderr)
     if (a.fail_on or a.json or a.junit) and a.check is None:
         ap.error("--fail-on, --json and --junit go with --check SECONDS (with --replay: --check 0)")
 

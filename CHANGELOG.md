@@ -1,5 +1,14 @@
 # 변경 이력
 
+## 0.8.0
+
+**스냅숏: 멈춘 보드 보기** (매뉴얼 8.2절)
+- `--snapshot-gdb 호스트:포트 --elf 앱.elf`: GDB 서버(OpenOCD, J-Link, pyOCD, QEMU)로 보드를 잠깐 멈추고, 기록기의 링에 남은 마지막 이벤트(보낸 뒤에도 덮어쓸 때까지 남음)와 태스크·객체·인터럽트 이름을 읽어, 스트림으로 바꿔 보여 줌. 화면, `--check`, 트리거, `--fail-on`, `--record`가 그대로. 읽은 뒤 보드는 계속 돎
+- 기록기에 `scope_snap`: 링·표의 주소와 배치를 적은 작은 표(디버그 정보 없이 읽기 위해). 32·64비트, CPU 여럿
+- 비행 기록기 모드 `SCOPE_SNAPSHOT=1`: tracer 없음, 보내지 않음, 링이 차면 오래된 것을 덮어씀
+- 예제 `make -C examples/freertos-mps2 run-snapshot`: 비행 기록기로 빌드한 데모가 1.5초 뒤 HardFault로 멈추고, 그 직전까지를 봄
+- 시험: `tests/run_freertos.py mps2-snapshot`(도는 보드, 멈춘 보드), 단위 시험(CPU 2개, 64비트, 한 바퀴 돈 링)
+
 ## 0.7.0
 
 **FreeRTOS: 소프트웨어 타이머, 스트림·메시지 버퍼, 태스크 알림** ([docs/FREERTOS.md](docs/FREERTOS.md) 4절)

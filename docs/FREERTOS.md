@@ -261,13 +261,14 @@ CFLAGS += -DSCOPE_RING_EVENTS=512        # 8 KB: tracer가 10 ms마다 비우므
 
 | 설정 (`-D`로 바꿈) | 기본값 | 뜻 |
 |---|---|---|
-| `SCOPE_RING_EVENTS` | 2048 | 링 크기(이벤트 수, 2의 거듭제곱) |
+| `SCOPE_RING_EVENTS` | 2048 | 링 크기(이벤트 수, 2의 거듭제곱). 스냅숏으로 볼 수 있는 양도 이만큼 |
 | `SCOPE_PERIOD_MS` | 10 | tracer가 깨어나는 간격 |
 | `SCOPE_TASK_PRIO` | `tskIDLE_PRIORITY + 1` | tracer 우선순위 |
 | `SCOPE_TASK_STACK` | `configMINIMAL_STACK_SIZE * 4` | tracer 스택(워드) |
 | `SCOPE_MAX_TASKS` | 32 | 기록할 수 있는 태스크 수 |
 | `SCOPE_MAX_OBJECTS` | 32 | 큐·세마포어·mutex·이벤트 그룹·버퍼·타이머·알림을 받는 태스크 수 |
 | `SCOPE_MAX_IRQS` | 8 | 이름 붙일 인터럽트 수 |
+| `SCOPE_SNAPSHOT` | 0 | 1이면 비행 기록기: tracer 없음, 보내지 않음, 링이 차면 오래된 것을 덮어씀. 디버거로 읽음(`--snapshot-gdb`, MANUAL 8.2절) |
 
 **시간 부담.** 이벤트 하나를 기록하는 데 인터럽트를 막고 시각을 읽고 16바이트를 쓰는 정도(수십 사이클)가 듭니다. 보내는 일은 tracer가 합니다. QEMU Cortex-M3 예제(초당 이벤트 약 3800개, UART)에서 tracer는 CPU의 약 2.5 %를 썼습니다(화면 위쪽 **Scope 부하**). QEMU는 실제 칩의 속도를 흉내 내지 않으므로 실제 보드에서는 다를 수 있습니다. 화면의 Scope 부하가 여러분 보드에서 잰 실제 값입니다.
 
@@ -290,7 +291,7 @@ CFLAGS += -DSCOPE_RING_EVENTS=512        # 8 KB: tracer가 10 ms마다 비우므
 
 - 멀티코어: 이벤트 링을 CPU마다 두고 tracer가 시각순으로 합칩니다. ESP32(ESP-IDF, CPU 2개)에서 시험했습니다([ESP-IDF.md](ESP-IDF.md)). 일반 FreeRTOS V11의 SMP(`configNUMBER_OF_CORES` > 1, 예: RP2040)는 아직 시험하지 않았습니다. 시각(`scope_port_time`)은 모든 CPU에 하나인 시계여야 합니다.
 - FreeRTOS 버전: 일반 FreeRTOS는 V11, ESP-IDF는 그 안의 V10.5.1에서 시험했습니다. V10.4보다 오래된 것(알림 배열이 없음)은 동작하지 않을 수 있습니다.
-- 기록기는 스트리밍만 합니다. "멈춘 뒤 마지막 N개를 꺼내 보기"(스냅숏) 방식은 없습니다.
+- 스냅숏(디버거로 링의 마지막 이벤트를 읽기)과 비행 기록기 모드(`SCOPE_SNAPSHOT=1`: 보내지 않고 RAM에만)는 Cortex-M3(QEMU)에서 시험했습니다. 사용법은 [MANUAL.md](MANUAL.md) 8.2절.
 
 ## 8. 예제 살펴보기
 

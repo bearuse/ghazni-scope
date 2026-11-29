@@ -320,4 +320,50 @@ check("heap: halves paired per CPU (no lost allocation, no unknown free)",
       not sh["heap_warn"] and [x[1] for x in sh["heap_live"]] == [0x2000] and [x[3] for x in sh["heap_live"]] == [32],
       (sh["heap_warn"], sh["heap_live"]))
 
+# ---- snapshot (--snapshot-gdb): the recorder's RAM, laid out as scope_snap
+# says, back to a stream; two CPUs, 64-bit pointers, one ring wrapped
+print("=== snapshot: RAM -> stream ===")
+from ghazni_scope.snapshot import take, MAGIC          # noqa: E402
+from ghazni_scope.protocol import Splitter, parse      # noqa: E402
+RING_N, BASE = 8, 0x1000
+lay = {"ring": 0x1000, "head": 0x1200, "tail": 0x1210, "lost": 0x1220, "tasks": 0x1300, "ntasks": 0x13F0,
+       "objs": 0x1400, "nobjs": 0x14F0, "irqs": 0x1500, "nirqs": 0x15F0}
+TASK, OBJ, IRQ = 40, 20, 16             # record sizes; name at 0 (task: prio 16, base 17; object: kind 16)
+desc = bytearray(MAGIC + bytes([1, 8, 2, 1]) + struct.pack("<IQ", RING_N, 1000000)
+                 + struct.pack("<10H", TASK, 0, 16, 17, OBJ, 0, 16, IRQ, 2, 1) + b"\0" * 4)
+desc += struct.pack("<10Q", *(lay[k] for k in ("ring", "head", "tail", "lost", "tasks", "ntasks", "objs",
+                                               "nobjs", "irqs", "nirqs")))
+mem = bytearray(0x2000)
+mem[0x1F00:0x1F00 + len(desc)] = desc
+def evb(t, typ, a, b=0, arg=0, cpu=0):
+    return struct.pack("<QBBBBI", t, typ, cpu, a, b, arg)
+# CPU 0: 11 events written into a ring of 8 (the oldest three overwritten); CPU 1: 3
+for k in range(11):
+    o = lay["ring"] + (k % RING_N) * 16
+    mem[o:o + 16] = evb(1000 + 10 * k, 1, k % 2, (k + 1) % 2, 4)
+for k in range(3):
+    o = lay["ring"] + RING_N * 16 + k * 16
+    mem[o:o + 16] = evb(1005 + 10 * k, 2, 1, cpu=1)
+struct.pack_into("<2I", mem, lay["head"], 11, 3)
+for i, (n, prio) in enumerate((("alpha", 3), ("beta", 2))):
+    o = lay["tasks"] + i * TASK
+    mem[o:o + 16] = n.encode().ljust(16, b"\0"); mem[o + 17] = prio
+mem[lay["ntasks"]] = 2
+mem[lay["objs"]:lay["objs"] + 16] = b"tick100".ljust(16, b"\0"); mem[lay["objs"] + 16] = 5
+mem[lay["nobjs"]] = 1
+mem[lay["irqs"]:lay["irqs"] + 2] = struct.pack("<H", 7); mem[lay["irqs"] + 2:lay["irqs"] + 16] = b"uart".ljust(14, b"\0")
+mem[lay["nirqs"]] = 1
+data, info = take(lambda a, n: bytes(mem[a:a + n]), 0x1F00)
+frames = [parse(x[1]) for x in Splitter().feed(data) if x[0] == "frame"]
+evs = [e for f in frames if f["kind"] == "events" for e in f["events"]]
+check("snapshot: hello (2 CPUs, FreeRTOS, names), objects (timer), interrupts, then the events, stopped",
+      [f["kind"] for f in frames] == ["hello", "objects", "events", "stopped"] and frames[0]["ncpus"] == 2
+      and frames[0]["os"] == "FreeRTOS" and [t["name"] for t in frames[0]["tasks"]] == ["alpha", "beta"]
+      and frames[0]["tasks"][0]["prio"] == 3 and frames[1]["ntfn_kinds"] == ["timer"] and frames[1]["irqs"] == {7: "uart"},
+      frames[:2])
+check("snapshot: the wrapped ring's last 8 (oldest first) and the other CPU's 3, merged by time",
+      len(evs) == 11 and [e[0] for e in evs] == sorted(e[0] for e in evs) and evs[0][0] == 1005
+      and min(e[0] for e in evs if e[2] == 0) == 1030 and info["events"] == 11 and info["flight_recorder"],
+      (evs[:4], info))
+
 sys.exit(1 if fails else 0)

@@ -40,11 +40,27 @@ void vAssertCalled(const char *file, int line)
     for (;;) {}
 }
 
+#ifdef DEMO_CRASH_MS
+/* post-mortem demo (make snapshot): a task that crashes the board after a
+   while: an undefined instruction, a HardFault, and fault() loops with every
+   interrupt masked. The flight recorder's ring still has the moments before. */
+static void crasher(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(DEMO_CRASH_MS));
+    scope_printf(4, "about to crash");
+    __builtin_trap();
+}
+#endif
+
 int main(void)
 {
     uart_init();
     say("[demo] FreeRTOS demo for Ghazni Scope (Cortex-M3, QEMU mps2-an385)\n");
     demo_start();
+#ifdef DEMO_CRASH_MS
+    xTaskCreate(crasher, "crasher", 256, NULL, 2, NULL);
+#endif
     REG(TIMER0 + 0x8) = configCPU_CLOCK_HZ / 50;   /* reload: 20 ms */
     REG(TIMER0 + 0x4) = configCPU_CLOCK_HZ / 50;
     REG(TIMER0 + 0x0) = (1u << 0) | (1u << 3);      /* enable, interrupt */
