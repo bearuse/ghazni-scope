@@ -375,6 +375,32 @@ if "mps2-snapshot" in targets:
               and kinds.get("samples") == "queue" and kinds.get("tick100") == "timer"
               and len(a["segments"]) > 100 and b2["last_s"] > b1["last_s"] + 0.5,
               (a and a["counters"], b1, b2, sorted(names)))
+        # the page's Snapshot button: the tool (serving, no stream) asked over HTTP
+        import socket, urllib.request
+        so = socket.socket(); so.bind(("127.0.0.1", 0)); gport = so.getsockname()[1]; so.close()
+        so = socket.socket(); so.bind(("127.0.0.1", 0)); wport = so.getsockname()[1]; so.close()
+        elf = os.path.join(mps2, "build", "demo.elf")
+        q = subprocess.Popen([QEMU, "-M", "mps2-an385", "-display", "none", "-monitor", "none", "-serial", "null",
+                              "-gdb", f"tcp:127.0.0.1:{gport}", "-kernel", elf], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tool = subprocess.Popen(SCOPE + ["--exec", "sleep 30", "--port", str(wport), "--quiet"], env=TOOL_ENV,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(2.0)
+            req = urllib.request.Request(f"http://127.0.0.1:{wport}/snapshot-gdb", method="POST",
+                                         data=json.dumps({"gdb": f"127.0.0.1:{gport}", "elf": elf}).encode())
+            r = json.load(urllib.request.urlopen(req, timeout=30))
+            v = json.load(urllib.request.urlopen(f"http://127.0.0.1:{wport}/snapshot", timeout=10))
+            src = json.load(urllib.request.urlopen(f"http://127.0.0.1:{wport}/source", timeout=10))
+        except OSError as e:
+            r, v, src = {"error": str(e)}, {}, {}
+        finally:
+            for p in (q, tool):
+                p.kill()
+                p.wait()
+        check("mps2-snapshot: the page's Snapshot button (POST /snapshot-gdb): the board's last events in the views",
+              r.get("ok") and r.get("events") == 2048 and v.get("os") == "FreeRTOS"
+              and "consumer" in {t["name"] for t in v.get("tasks", {}).values()} and src.get("source", "").startswith("file:snapshot"),
+              (r, src, v.get("os")))
         c, = snapshot_of(os.path.join(mps2, "build-snap", "demo.elf"), 3.0)
         if c:
             cnames = {int(k): v["name"] for k, v in c["tasks"].items()}

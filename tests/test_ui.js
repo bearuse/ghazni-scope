@@ -68,6 +68,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const n = await measure();
       check(`view ${v}: drawn (${n}), no error`, ok(n) && !errors.length, { n, errors });
     }
+    // Compare: what's shown now as before, a moment later as after (the tool computes)
+    await page.click('nav a[data-v=cmp]'); await page.click('#cmpBNow'); await sleep(1200);
+    await page.click('#cmpANow'); await sleep(800);
+    const cmp = await page.evaluate(() => ({ rows: document.querySelectorAll('#cmp2Tab tr').length,
+      secs: [...document.querySelectorAll('#cmp2Tab tr.sec')].map(r => r.innerText), head: document.getElementById('cmp2Head').innerText }));
+    check('Compare: both sides from the live view, per task / interrupt / object rows, named in the heading',
+      cmp.rows > 40 && cmp.secs.some(t => t.includes('consumer')) && cmp.secs.some(t => t.includes('tick20'))
+      && cmp.secs.some(t => t.includes('samples')) && (cmp.head.match(/live/g) || []).length === 2 && !errors.length,
+      { rows: cmp.rows, secs: cmp.secs.slice(0, 5), head: cmp.head, errors });
+    const shown = await page.evaluate(async () => (await fetch('/compare/show?side=before', { method: 'POST' })).json());
+    check('Compare: "show this one" switches the views to that side', shown.ok, shown);
     // layouts and options
     await page.click('nav a[data-v=trace]');
     for (const [btn, what] of [['#bHorz', 'horizontal'], ['#bVert', 'vertical'], ['#bCpus', 'columns = CPUs'],
@@ -144,6 +155,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await en.click('nav a[data-v=trace]'); await en.click('#bHorz'); await sleep(400); await scan('horizontal');
     await en.mouse.click(700, 500); await sleep(300); await scan('selection');
     await en.click('nav a[data-v=stats]'); await en.click('#bCmpA'); await sleep(300); await scan('compare');
+    await en.click('nav a[data-v=cmp]'); await en.click('#cmpBNow'); await sleep(500); await en.click('#cmpANow'); await sleep(700);
+    await scan('Compare view');
     const broken = await en.evaluate(() => [...window.__drawn].filter(t => /NaN|undefined|\[object/.test(t)));
     check('English page: no text drawn as NaN or undefined', broken.length === 0, broken.slice(0, 8));
     check('English page: no Korean text anywhere (views, titles, canvases, selection)', korean.size === 0 && !enErrors.length,

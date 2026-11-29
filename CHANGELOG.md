@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.12.0
+
+**화면에서 비교와 스냅숏**
+- 새 화면 **Compare**: 전·후를 `지금 화면`(실시간 또는 연 기록) 또는 `파일…`로 골라 태스크·인터럽트·객체별 숫자를 나란히. `기준` %보다 나빠진 칸은 빨강, 좋아진 칸은 초록, `달라진 것만`, `이 기록 보기`, CSV. 숫자는 `--compare`와 같음(도구가 계산)
+- 위쪽 `스냅숏` 단추: GDB 서버와 ELF 경로를 넣으면 보드의 마지막 이벤트를 읽어 연 기록처럼 봄(입력은 기억)
+- 서버: `POST /compare?side=…`(파일 또는 `&current=1`), `GET /compare?max=…`, `POST /compare/show`, `/compare/clear`, `POST /snapshot-gdb`
+- 시험: 화면 시험에 Compare(한국어·영어), `mps2-snapshot`에 화면의 스냅숏 단추 경로. 스크린샷 `19-compare.png`
+
 ## 0.11.0
 
 **Zephyr 보강** ([docs/ZEPHYR.md](docs/ZEPHYR.md))
