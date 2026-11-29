@@ -17,12 +17,17 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/event_groups.h"
+#include "freertos/timers.h"
+#include "freertos/stream_buffer.h"
 #else
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
 #include "event_groups.h"
+#include "timers.h"
+#include "stream_buffer.h"
 #endif
+#include "scope_freertos.h"        /* elsewhere FreeRTOSConfig.h brought it already; ESP-IDF: not */
 #include "scope_proto.h"
 #include "scope_encode.h"
 #include "scope_port.h"
@@ -119,6 +124,9 @@ struct task_rec {
     uint8_t prio, base, state, used;
     uint32_t stack_size;
     uint64_t run_ticks, run_from;
+    uint8_t ntf;                    /* its notification's object number + 1 (0: none yet) */
+    uint8_t sb_wait;                /* waits inside a stream buffer call (its notification is
+                                       the buffer's, not the task's) */
 };
 static struct task_rec tasks[SCOPE_MAX_TASKS];
 static uint8_t ntasks;
@@ -166,12 +174,20 @@ void scope_rtos_task_delete(void *tcb)
 static struct { uint8_t task, state, kind, obj; } pending[configNUMBER_OF_CORES];
 static uint8_t out_task[configNUMBER_OF_CORES];
 
-static uint8_t obj_id(void *obj, int is_evgroup);
+static uint8_t obj_id(void *obj, int type);
 
-void scope_rtos_block(unsigned state, void *object, int is_evgroup)
+/* who calls: before the scheduler starts nobody (xTaskGetCurrentTaskHandle
+   is then just the last task created) */
+static uint8_t me(void)
 {
-    uint8_t c = SCOPE_CPU(), o = object ? obj_id(object, is_evgroup) : SCOPE_NONE;
-    pending[c].task = task_id(xTaskGetCurrentTaskHandle());
+    return xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED ? SCOPE_NONE
+           : task_id(xTaskGetCurrentTaskHandle());
+}
+
+void scope_rtos_block(unsigned state, void *object, int type)
+{
+    uint8_t c = SCOPE_CPU(), o = object ? obj_id(object, type) : SCOPE_NONE;
+    pending[c].task = me();
     pending[c].state = (uint8_t)state;
     pending[c].kind = o == SCOPE_NONE ? SCOPE_BLK_NONE : SCOPE_BLK_OBJECT;
     pending[c].obj = o == SCOPE_NONE ? 0 : o;
@@ -242,7 +258,7 @@ void scope_rtos_prio(void *tcb, unsigned new_prio, unsigned old_prio, int base_t
 
 void scope_rtos_timeout(void)
 {
-    put(TEV_TIMEOUT, task_id(xTaskGetCurrentTaskHandle()), 0, 0);
+    put(TEV_TIMEOUT, me(), 0, 0);
 }
 
 /* ---- objects: queues (and the semaphores and mutexes made of them), event groups */
@@ -253,35 +269,69 @@ struct obj_rec {
 };
 static struct obj_rec objs[SCOPE_MAX_OBJECTS];
 static uint8_t nobjs;
-
-static uint8_t new_obj(void *handle, uint8_t kind, int is_evgroup)
-{
-    if (nobjs >= SCOPE_MAX_OBJECTS)
-        return SCOPE_NONE;
-    struct obj_rec *o = &objs[nobjs++];
-    o->handle = handle;
-    o->kind = kind;
-    static const char *const pre[] = { "ev", "mtx", "sem", "q", "grp" };
-    /* a default name until it is registered: kind and number */
-    unsigned n = nobjs - 1, i = 0;
-    for (const char *p = pre[kind]; *p && i < 12; p++)
-        o->name[i++] = *p;
-    if (n >= 10)
-        o->name[i++] = (char)('0' + n / 10);
-    o->name[i++] = (char)('0' + n % 10);
-#if configUSE_TRACE_FACILITY == 1
-    if (is_evgroup)
-        vEventGroupSetNumber(handle, nobjs);
-    else
-        vQueueSetQueueNumber((QueueHandle_t)handle, nobjs);
+#define SCOPE_H_NOTIFY  4               /* a task's notification: no handle of its own */
+#if SCOPE_CORES > 1
+static volatile char obj_lock;          /* new objects: a notification can be the first one
+                                           from an interrupt on either CPU */
 #endif
-    objs_dirty = 1;
-    return (uint8_t)(nobjs - 1);
+
+/* a new entry in the object table; for a task's notification only if the
+   task has none yet (checked under the lock: two CPUs may race to make it) */
+static uint8_t new_obj(void *handle, uint8_t kind, int type)
+{
+    uint8_t id = SCOPE_NONE;
+    UBaseType_t m = portSET_INTERRUPT_MASK_FROM_ISR();
+#if SCOPE_CORES > 1
+    while (__atomic_test_and_set(&obj_lock, __ATOMIC_ACQUIRE)) {}
+#endif
+    struct task_rec *t = type == SCOPE_H_NOTIFY ? (struct task_rec *)handle : 0;
+    if (t && t->ntf) {
+        id = (uint8_t)(t->ntf - 1);
+    } else if (nobjs < SCOPE_MAX_OBJECTS) {
+        struct obj_rec *o = &objs[nobjs];
+        o->handle = handle;
+        o->kind = kind;
+        memset(o->name, 0, sizeof o->name);
+        if (t) {
+            memcpy(o->name, t->name, sizeof o->name);      /* named after the task */
+        } else {
+            static const char *const pre[] = { "ev", "mtx", "sem", "q", "grp", "tmr", "sb", "mb" };
+            /* a default name until it is registered: kind and number */
+            unsigned n = nobjs, i = 0;
+            for (const char *p = pre[kind]; *p && i < 12; p++)
+                o->name[i++] = *p;
+            if (n >= 10)
+                o->name[i++] = (char)('0' + n / 10);
+            o->name[i++] = (char)('0' + n % 10);
+        }
+        id = nobjs++;
+#if configUSE_TRACE_FACILITY == 1
+        switch (type) {                 /* our number (+ 1) kept in the object itself */
+        case SCOPE_H_QUEUE: vQueueSetQueueNumber((QueueHandle_t)handle, nobjs); break;
+        case SCOPE_H_GROUP: vEventGroupSetNumber(handle, nobjs); break;
+        case SCOPE_H_TIMER: vTimerSetTimerNumber((TimerHandle_t)handle, nobjs); break;
+        case SCOPE_H_SBUF:  vStreamBufferSetStreamBufferNumber((StreamBufferHandle_t)handle, nobjs); break;
+        default:            t->ntf = nobjs; break;
+        }
+#endif
+        objs_dirty = 1;
+    }
+#if SCOPE_CORES > 1
+    __atomic_clear(&obj_lock, __ATOMIC_RELEASE);
+#endif
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(m);
+    return id;
 }
 
-static uint8_t obj_id(void *obj, int is_evgroup)
+static uint8_t obj_id(void *obj, int type)
 {
-    UBaseType_t n = is_evgroup ? uxEventGroupGetNumber(obj) : uxQueueGetQueueNumber((QueueHandle_t)obj);
+    UBaseType_t n;
+    switch (type) {
+    case SCOPE_H_GROUP: n = uxEventGroupGetNumber(obj); break;
+    case SCOPE_H_TIMER: n = uxTimerGetTimerNumber((TimerHandle_t)obj); break;
+    case SCOPE_H_SBUF:  n = uxStreamBufferGetStreamBufferNumber((StreamBufferHandle_t)obj); break;
+    default:            n = uxQueueGetQueueNumber((QueueHandle_t)obj); break;
+    }
     return n >= 1 && n <= nobjs ? (uint8_t)(n - 1) : SCOPE_NONE;
 }
 
@@ -311,11 +361,13 @@ void scope_rtos_queue_name(void *queue, const char *name) { name_obj(obj_id(queu
 
 void scope_name_object(void *handle, const char *name)
 {
-    uint8_t id = obj_id(handle, 0);
-    for (uint8_t i = 0; i < nobjs && id == SCOPE_NONE; i++)
-        if (objs[i].handle == handle)
-            id = i;
-    name_obj(id, name);
+    /* by the handle: any kind (a queue's number would be read from the
+       wrong place in a stream buffer or an event group) */
+    for (uint8_t i = 0; i < nobjs; i++)
+        if (objs[i].handle == handle) {
+            name_obj(i, name);
+            return;
+        }
 }
 
 void scope_rtos_queue_send(void *queue, unsigned waiting_after, int from_isr)
@@ -323,7 +375,7 @@ void scope_rtos_queue_send(void *queue, unsigned waiting_after, int from_isr)
     uint8_t o = obj_id(queue, 0);
     if (o == SCOPE_NONE)
         return;
-    uint8_t who = from_isr ? SCOPE_NONE : task_id(xTaskGetCurrentTaskHandle());
+    uint8_t who = from_isr ? SCOPE_NONE : me();
     put(TEV_SIGNAL, who, o, objs[o].kind == SCOPE_OBJ_MUTEX ? 0 : waiting_after);
 }
 
@@ -332,7 +384,7 @@ void scope_rtos_queue_receive(void *queue, unsigned waiting_after, int from_isr)
     uint8_t o = obj_id(queue, 0);
     if (o == SCOPE_NONE)
         return;
-    uint8_t who = from_isr ? SCOPE_NONE : task_id(xTaskGetCurrentTaskHandle());
+    uint8_t who = from_isr ? SCOPE_NONE : me();
     put(TEV_TAKE, who, o, objs[o].kind == SCOPE_OBJ_MUTEX ? 0 : waiting_after);
 }
 
@@ -342,22 +394,113 @@ void scope_rtos_evgroup_set(void *group, uint32_t bits, int from_isr)
 {
     uint8_t o = obj_id(group, 1);
     if (o != SCOPE_NONE)
-        put(TEV_SIGNAL, from_isr ? SCOPE_NONE : task_id(xTaskGetCurrentTaskHandle()), o, bits);
+        put(TEV_SIGNAL, from_isr ? SCOPE_NONE : me(), o, bits);
 }
 
 void scope_rtos_evgroup_got(void *group, uint32_t bits)
 {
     uint8_t o = obj_id(group, 1);
     if (o != SCOPE_NONE)
-        put(TEV_TAKE, task_id(xTaskGetCurrentTaskHandle()), o, bits);
+        put(TEV_TAKE, me(), o, bits);
+}
+
+/* ---- software timers: the expiry is a signal from the timer task; the
+ * viewer takes the callback to run until the task's next expiry or block */
+void scope_rtos_timer_create(void *timer, const char *name)
+{
+    uint8_t o = new_obj(timer, SCOPE_OBJ_TIMER, SCOPE_H_TIMER);
+    if (o != SCOPE_NONE && name && *name)
+        name_obj(o, name);
+}
+
+void scope_rtos_timer_expired(void *timer)
+{
+    uint8_t o = obj_id(timer, SCOPE_H_TIMER);
+    if (o != SCOPE_NONE)
+        put(TEV_SIGNAL, me(), o, 0);
+}
+
+/* ---- stream and message buffers */
+void scope_rtos_sbuf_create(void *sbuf, int is_message_buffer)
+{
+    new_obj(sbuf, is_message_buffer ? SCOPE_OBJ_MESSAGE : SCOPE_OBJ_STREAM, SCOPE_H_SBUF);
+}
+
+void scope_rtos_sbuf_io(void *sbuf, int receive, int from_isr)
+{
+    uint8_t o = obj_id(sbuf, SCOPE_H_SBUF);
+    if (o == SCOPE_NONE)
+        return;
+    uint8_t who = from_isr ? SCOPE_NONE : me();
+    put(receive ? TEV_TAKE : TEV_SIGNAL, who, o,
+        (uint32_t)xStreamBufferBytesAvailable((StreamBufferHandle_t)sbuf));
+}
+
+void scope_rtos_sbuf_block(void *sbuf, unsigned state)
+{
+    scope_rtos_block(state, sbuf, SCOPE_H_SBUF);
+    uint8_t id = me();
+    if (id < ntasks)
+        tasks[id].sb_wait = 1;
+}
+
+/* ---- task notifications: one object per notified task */
+static uint8_t notify_obj(uint8_t task)
+{
+    if (task >= ntasks)
+        return SCOPE_NONE;
+    if (tasks[task].ntf)
+        return (uint8_t)(tasks[task].ntf - 1);
+    return new_obj(&tasks[task], SCOPE_OBJ_EVENT, SCOPE_H_NOTIFY);
+}
+
+void scope_rtos_notify(void *tcb, uint32_t value_after, int no_action, int from_isr)
+{
+    uint8_t id = task_id(tcb);
+    /* a stream buffer waking the task that waits inside it (a notification
+       without a value): the buffer's signal says it already, not shown. By the
+       waiter, not by order: from an interrupt it comes before the buffer's hook */
+    if (no_action && id < ntasks && tasks[id].sb_wait)
+        return;
+    uint8_t o = notify_obj(id);
+    if (o != SCOPE_NONE)
+        put(TEV_SIGNAL, from_isr ? SCOPE_NONE : me(), o, value_after);
+}
+
+void scope_rtos_notify_block(void)
+{
+    uint8_t c = SCOPE_CPU(), id = me();
+    if (pending[c].task == id && pending[c].kind == SCOPE_BLK_OBJECT)
+        return;                         /* a stream buffer said what it waits on */
+    uint8_t o = notify_obj(id);
+    scope_rtos_block(SCOPE_ST_WAIT, 0, 0);
+    if (o != SCOPE_NONE) {
+        pending[c].kind = SCOPE_BLK_OBJECT;
+        pending[c].obj = o;
+    }
+}
+
+void scope_rtos_notify_got(int received, uint32_t value)
+{
+    uint8_t id = me();
+    if (id >= ntasks)
+        return;
+    if (tasks[id].sb_wait) {            /* the end of a stream buffer's wait */
+        tasks[id].sb_wait = 0;
+        return;
+    }
+    if (received) {
+        uint8_t o = notify_obj(id);
+        if (o != SCOPE_NONE)
+            put(TEV_TAKE, id, o, value);
+    }
 }
 
 void scope_rtos_heap(int op, void *addr, unsigned size)
 {
     if (!addr)
         return;
-    uint8_t who = xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED ? SCOPE_NONE
-                  : task_id(xTaskGetCurrentTaskHandle());
+    uint8_t who = me();
     UBaseType_t m = portSET_INTERRUPT_MASK_FROM_ISR();   /* the two halves back to back */
     put(TEV_HEAP, who, (uint8_t)op, size);
     put(TEV_HEAP, who, (uint8_t)op | HEAP_ADDR, (uint32_t)(uintptr_t)addr);
@@ -388,12 +531,12 @@ void scope_isr_name(uint8_t isr, const char *name)
 
 void scope_user(uint8_t channel, uint32_t value)
 {
-    put(TEV_USER, task_id(xTaskGetCurrentTaskHandle()), channel, value);
+    put(TEV_USER, me(), channel, value);
 }
 
 static void text(uint8_t flags, const char *s)
 {
-    uint8_t who = task_id(xTaskGetCurrentTaskHandle());
+    uint8_t who = me();
     size_t n = strlen(s);
     for (size_t off = 0; off <= n; off += 4) {      /* the 0 byte too: the end */
         uint32_t w = 0;

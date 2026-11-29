@@ -98,6 +98,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const text = await page.evaluate(() => document.body.innerText + ' ' +
       [...document.querySelectorAll('input[placeholder]')].map(i => i.placeholder).join(' '));
     const ghazni = ['ghazni_trace', 'uart_drv', '셸:', 'ntfn ', 'notification '].filter(w => text.includes(w));
+    // FreeRTOS timers, stream / message buffers, task notifications in the page's words
+    const lbl = await page.evaluate(() => {
+      const ix = n => D.objects.notifications.indexOf(n), out = new Set();
+      for (const e of D.events) if ((e[1] === 'signal' || e[1] === 'take') &&
+        [ix('tick100'), ix('log_mb'), ix('rx_sb'), ix('logger')].includes(e[4])) out.add(evLabel(e).replace(/[0-9]+/g, 'N'));
+      return { ev: [...out].sort(), names: ['tick100', 'log_mb', 'rx_sb', 'logger'].map(n => objLabel('nt', ix(n))),
+               blk: blockText(4, 2, ix('rx_sb')) + ' / ' + blockText(6, 2, ix('logger')) };
+    });
+    const want = ['timer tickN expired: callback in Tmr Svc', 'logger sent to message buffer log_mb (N bytes waiting)',
+                  'printer received from message buffer log_mb (N bytes left)', 'Tmr Svc notified logger (value N)',
+                  'logger got its notification (value N)', 'rx received from stream buffer rx_sb (N bytes left)'];
+    check('FreeRTOS timer, buffers and task notifications named in the log, the objects and the blocking reasons',
+      want.every(w => lbl.ev.includes(w)) && lbl.names.join() === 'timer tick100,message buffer log_mb,stream buffer rx_sb,notify logger'
+      && lbl.blk === 'recv rx_sb / notify wait', lbl);
     check('no Ghazni-only text on a FreeRTOS stream', ghazni.length === 0, ghazni);
     check('Korean page for a Korean browser', /[가-힣]/.test(text) && (await page.textContent('#bLang')) === 'EN', null);
 

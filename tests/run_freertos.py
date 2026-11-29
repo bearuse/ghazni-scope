@@ -116,6 +116,32 @@ def verify(s, target):
           and tab["consumer"]["stack"][1] >= tab["consumer"]["stack"][0], {k: (v["cpu_ms"], v["stack"]) for k, v in tab.items()})
     check(f"{target}: wake-ups and run segments", len(s["segments"]) > 1000 and s["counters"]["switch_per_s"] > 100,
           (len(s["segments"]), c))
+    # software timer, task notification, message buffer, stream buffer (0.7)
+    want = {"tick100": "timer", "log_mb": "message buffer", "rx_sb": "stream buffer", "logger": "event"}
+    check(f"{target}: timer, message and stream buffer, the notification of the task notified (named after it)",
+          all(kinds.get(k) == v for k, v in want.items()), {k: kinds.get(k) for k in want})
+    if all(kinds.get(k) == v for k, v in want.items()):
+        tmr, mb, sb, ntf = obj["tick100"], obj["log_mb"], obj["rx_sb"], obj["logger"]
+        ts = names["Tmr Svc"]
+        cbs = [h[3] - h[2] for h in s["holds"] if h[0] == tmr]
+        span = s["now"] - 0.3
+        check(f"{target}: timer tick100 every 100 ms, its callback (in the timer task) ~1 ms",
+              len(cbs) >= span / 0.1 * 0.6 and all(h[1] == ts for h in s["holds"] if h[0] == tmr)
+              and 0.0003 < sorted(cbs)[len(cbs) // 2] < 0.004, (len(cbs), round(span, 2), [round(x, 4) for x in cbs[:6]]))
+        n = len(cbs)
+        flows = [(ts, "ntfn", tmr), (ts, "ntfn", ntf), (ntf, "ntw", names["logger"]),
+                 (names["logger"], "ntfn", mb), (mb, "ntw", names["printer"]), (1, "isig", sb), (sb, "ntw", names["rx"])]
+        got = [comm.get(k, 0) for k in flows]
+        check(f"{target}: flows: timer task -> tick100 and -> logger's notification -> logger -> log_mb -> printer; "
+              "tick20 -> rx_sb -> rx (every 2nd interrupt: 8 bytes)",
+              all(g >= n - 2 for g in got[:5]) and got[5] > 20 and got[5] * 0.4 <= got[6] <= got[5] * 0.6
+              and not any(k[1] == "ntw" and k[0] == tmr for k in comm), (n, got))
+        check(f"{target}: blocking: rx on rx_sb, printer on log_mb (receiving), logger on its notification (waiting)",
+              blocked_on("rx", "rx_sb", 4) and blocked_on("printer", "log_mb", 4) and blocked_on("logger", "logger", 6),
+              [b for b in blk if b[0] in (names["rx"], names["printer"], names["logger"])][:6])
+        fill = [x[2] for x in s["semcount"] if x[1] == sb]
+        check(f"{target}: stream buffer fill: 4 and 8 bytes, emptied by rx", fill and 8 in fill and 0 in fill
+              and 4 in fill, fill[:12])
 
 
 def live_stream(cmd, secs):

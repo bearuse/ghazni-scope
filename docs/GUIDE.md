@@ -54,7 +54,7 @@ ghazni-scope <연결 방법>
 |---|---|
 | 색 막대 (안에 `C0`) | 태스크가 CPU 0에서 실행됨 |
 | 옅은 회색 띠 | 준비됐지만 CPU를 기다림(더 높은 우선순위가 돌고 있음) |
-| 가운데 가는 선과 세로 글 | **막혀 있음**, 그리고 무엇을 기다리는지: `recv samples`(큐가 빔), `send → samples`(큐가 가득), `lock bus_lock`(mutex), `take isr_sem`(세마포어), `wait flags`(이벤트 그룹), `sleep`(vTaskDelay) |
+| 가운데 가는 선과 세로 글 | **막혀 있음**, 그리고 무엇을 기다리는지: `recv samples`(큐가 빔), `send → samples`(큐가 가득), `lock bus_lock`(mutex), `take isr_sem`(세마포어), `wait flags`(이벤트 그룹), `recv rx_sb`(스트림·메시지 버퍼), `notify wait`(태스크 알림), `sleep`(vTaskDelay) |
 | 작은 삼각형 화살표 | 누가 누구를 깨웠나 (큐에 보내 받는 쪽을 깨움 등) |
 | 깃발 | 사용자 이벤트, 우선순위 변화 |
 | 인터럽트 열 (예: `tick20`) | 인터럽트 처리기가 돈 구간 |
@@ -107,7 +107,7 @@ ghazni-scope <연결 방법>
 
 ### Object History
 
-객체 하나(큐, 세마포어, mutex, 이벤트 그룹)를 골라 그것에 일어난 일(보냄·줌, 받음·가져감과 그때의 개수)을 시간순으로 봅니다. 줄을 클릭하면 그 시점으로.
+객체 하나(큐, 세마포어, mutex, 이벤트 그룹, 버퍼, 타이머, 태스크 알림)를 골라 그것에 일어난 일(보냄·줌, 받음·가져감과 그때의 개수)을 시간순으로 봅니다. 줄을 클릭하면 그 시점으로.
 
 ### Statistics Report
 

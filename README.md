@@ -1,6 +1,6 @@
 # Ghazni Scope
 
-실시간 운영체제(RTOS)에서 **지금 무슨 일이 일어나는지 브라우저로 보는 도구**입니다. Percepio Tracealyzer의 실시간 보기처럼, 어느 태스크가 언제 CPU를 썼는지, 왜 멈췄는지(어느 큐·세마포어·mutex·이벤트 그룹을 기다렸는지), 인터럽트가 얼마나 걸렸는지, 우선순위 상속이 언제 일어났는지를 시점마다 보여 줍니다. 무료(MIT)입니다.
+실시간 운영체제(RTOS)에서 **지금 무슨 일이 일어나는지 브라우저로 보는 도구**입니다. Percepio Tracealyzer의 실시간 보기처럼, 어느 태스크가 언제 CPU를 썼는지, 왜 멈췄는지(어느 큐·세마포어·mutex·이벤트 그룹·스트림/메시지 버퍼·태스크 알림을 기다렸는지), 소프트웨어 타이머 콜백이 얼마나 걸렸는지, 인터럽트가 얼마나 걸렸는지, 우선순위 상속이 언제 일어났는지를 시점마다 보여 줍니다. 무료(MIT)입니다.
 
 **지원하는 RTOS**
 
@@ -78,7 +78,7 @@ make demo-m3
 
 | 화면 | 보여 주는 것 |
 |---|---|
-| Trace View | 태스크마다 열 하나. 실행 구간(색 막대), 준비됐지만 CPU를 기다린 시간(옅은 띠), 막힌 이유(가는 선과 글: `recv samples`, `lock bus_lock`, `wait flags`, `sleep`), 인터럽트마다 열, 객체(큐·세마포어·mutex·이벤트 그룹)마다 열 |
+| Trace View | 태스크마다 열 하나. 실행 구간(색 막대), 준비됐지만 CPU를 기다린 시간(옅은 띠), 막힌 이유(가는 선과 글: `recv samples`, `lock bus_lock`, `wait flags`, `sleep`), 인터럽트마다 열, 객체(큐·세마포어·mutex·이벤트 그룹·버퍼·타이머·태스크 알림)마다 열 |
 | Event Log | 모든 이벤트를 시간순 표로, 거르기·찾기 |
 | CPU Load Graph | 태스크별 CPU 사용률 |
 | Actor Instances | 태스크가 한 번 깨어나 다시 멈출 때까지(인스턴스)의 실행·응답 시간 분포 |
@@ -102,7 +102,7 @@ ghazni_scope/         PC 쪽 도구 = Python 패키지 (표준 라이브러리�
 include/              스트림 형식(scope_proto.h)과 인코더(scope_encode.h): RTOS와 무관, 헤더만
 targets/freertos/     FreeRTOS 기록기 (scope_freertos.c/.h, scope_port.h)
 examples/
-  common/             두 예제가 같이 쓰는 데모 태스크 (큐, mutex, 세마포어, 이벤트 그룹, 인터럽트)
+  common/             두 예제가 같이 쓰는 데모 태스크 (큐, mutex, 세마포어, 이벤트 그룹, 버퍼, 타이머, 태스크 알림, 인터럽트)
   freertos-posix/     FreeRTOS를 Linux 프로세스로 (POSIX 포트)
   freertos-mps2/      FreeRTOS를 Cortex-M3에서 (QEMU mps2-an385, UART 출력)
 tests/                시험 (make test)
@@ -118,7 +118,7 @@ make test             # + FreeRTOS를 Linux와 Cortex-M3(QEMU)에서 실제로 �
 make test-ui          # 브라우저로 화면 12개를 열어 오류 없이 그려지는지 (node, playwright 필요)
 ```
 
-`tests/run_freertos.py`는 예제를 실제로 돌려 받은 스트림에서 다음을 확인합니다: 유실 0, 모든 태스크 이름, 객체 이름과 종류(큐 1, mutex 1, 세마포어 2, 이벤트 그룹 1), 막힌 이유(consumer는 큐, high는 mutex, worker는 이벤트 그룹, isr_handler는 세마포어), mutex를 잡은 태스크와 시간, 매 주기 우선순위 상속(1 → 5 → 1), 큐에 쌓인 개수, 세마포어 개수, 20 ms마다 들어오는 인터럽트와 처리 시간, printf 글·상태 기계·사용자 값, 힙, 스택 사용량. GitHub Actions가 푸시마다 돌리며, 저장소에서 바로 돌린 것과 `pip install`로 설치한 것 둘 다 시험합니다.
+`tests/run_freertos.py`는 예제를 실제로 돌려 받은 스트림에서 다음을 확인합니다: 유실 0, 모든 태스크 이름, 객체 이름과 종류(큐 1, mutex 1, 세마포어 2, 이벤트 그룹 1), 막힌 이유(consumer는 큐, high는 mutex, worker는 이벤트 그룹, isr_handler는 세마포어), mutex를 잡은 태스크와 시간, 매 주기 우선순위 상속(1 → 5 → 1), 큐에 쌓인 개수, 세마포어 개수, 20 ms마다 들어오는 인터럽트와 처리 시간, printf 글·상태 기계·사용자 값, 힙, 스택 사용량, 소프트웨어 타이머 콜백(100 ms마다, 약 1 ms), 태스크 알림·메시지 버퍼·스트림 버퍼의 흐름과 막힌 이유. GitHub Actions가 푸시마다 돌리며, 저장소에서 바로 돌린 것과 `pip install`로 설치한 것 둘 다 시험합니다.
 
 ## English summary
 

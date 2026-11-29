@@ -13,7 +13,7 @@ override CFLAGS += --target=thumbv7m-none-eabi -mcpu=cortex-m3 -mthumb -ffreesta
            -nostdlib -Wall -Wno-unused-parameter -I. -Ilibc -I../common -I$(R) -I../../include \
            -I$(K)/include -I$(K)/portable/GCC/ARM_CM3
 SRCS    := startup.c main.c port.c libc.c ../common/demo.c $(R)/scope_freertos.c \
-           $(K)/tasks.c $(K)/queue.c $(K)/list.c $(K)/event_groups.c $(K)/timers.c \
+           $(K)/tasks.c $(K)/queue.c $(K)/list.c $(K)/event_groups.c $(K)/timers.c $(K)/stream_buffer.c \
            $(K)/portable/MemMang/heap_4.c $(K)/portable/GCC/ARM_CM3/port.c
 QEMU    := qemu-system-arm -M mps2-an385 -display none -monitor none -serial stdio -kernel build/demo.elf
 
