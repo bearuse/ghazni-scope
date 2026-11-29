@@ -9,6 +9,7 @@ check what the Scope saw.
                                     QEMU's GDB server (as a debug probe would)
     tests/run_freertos.py esp32     ESP32 (two CPUs, ESP-IDF) in Espressif's QEMU: with ESP-IDF
                                     (export.sh) or Docker (image espressif/idf, IDF_IMAGE)
+    tests/run_freertos.py esp32c3   ESP32-C3 (RISC-V, one CPU), the same way
     tests/run_freertos.py           all of them (skipped where the tools are missing)
 """
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -24,7 +25,7 @@ fails = 0
 
 def check(name, ok, detail=""):
     global fails
-    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + ("" if ok else f": {str(detail)[:400]}"))
+    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + ("" if ok else f": {str(detail)[:1500]}"))
     fails += not ok
 
 
@@ -94,7 +95,12 @@ def verify(s, target):
           comm.get((names["producer"], "ntfn", obj["samples"]), 0) > 100
           and comm.get((obj["samples"], "ntw", names["consumer"]), 0) > 10
           and comm.get((1, "isig", obj["isr_sem"]), 0) > 20
-          and comm.get((obj["isr_sem"], "ntw", names["isr_handler"]), 0) > 20, s["comm"])
+          and comm.get((obj["isr_sem"], "ntw", names["isr_handler"]), 0) > 20,
+          ([comm.get(k, 0) for k in ((names["producer"], "ntfn", obj["samples"]), (obj["samples"], "ntw", names["consumer"]),
+                                    (1, "isig", obj["isr_sem"]), (obj["isr_sem"], "ntw", names["isr_handler"]))],
+          # on failure: who had the CPU, and how the consumer blocked (state: count)
+          {r["name"]: (r["runs"], r["cpu_pct"], r["max_lat_ms"]) for r in s["table"]},
+          __import__("collections").Counter((b[3], b[5]) for b in blk if b[0] == names["consumer"])))
     texts = [t[3] for t in s["texts"]]
     check(f"{target}: printf text, state machine, user values",
           any(t.startswith("sample ") and t.endswith(" processed") for t in texts)
@@ -156,7 +162,7 @@ def make(d, *args):
     return r.returncode == 0
 
 
-targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "esp32"]
+targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "esp32", "esp32c3"]
 if "posix" in targets:
     print("=== FreeRTOS on Linux (POSIX port) ===")
     if make("freertos-posix"):
@@ -230,8 +236,11 @@ if "mps2-rtt" in targets:
             q.wait()
     else:
         check("mps2-rtt: build", False)
-if "esp32" in targets:
-    print("=== FreeRTOS on ESP32 (ESP-IDF, two CPUs, Espressif's QEMU) ===")
+for chip in ("esp32", "esp32c3"):
+    if chip not in targets:
+        continue
+    print("=== FreeRTOS on ESP32 (ESP-IDF, two CPUs, Espressif's QEMU) ===" if chip == "esp32" else
+          "=== FreeRTOS on ESP32-C3 (ESP-IDF, RISC-V, one CPU, Espressif's QEMU) ===")
     image = os.environ.get("IDF_IMAGE", "espressif/idf:v5.3.2")
     native = shutil.which("idf.py")
     docker = not native and shutil.which("docker") and subprocess.run(
@@ -241,23 +250,28 @@ if "esp32" in targets:
         print(f"  [SKIP] needs ESP-IDF (. export.sh) or Docker with {image}")
         if sys.argv[1:]:
             fails += 1
-    elif make("esp-idf", f"IDF_IMAGE={image}"):
-        cmd = os.path.join(ex, "qemu.sh") if native else \
-            f"docker run --rm -i --entrypoint bash -v {ROOT}:/project -w /project/examples/esp-idf {image} qemu.sh"
+    elif make("esp-idf", f"IDF_IMAGE={image}", f"CHIP={chip}"):
+        cmd = f"{os.path.join(ex, 'qemu.sh')} {chip}" if native else \
+            f"docker run --rm -i --entrypoint bash -v {ROOT}:/project -w /project/examples/esp-idf {image} qemu.sh {chip}"
         s = scope(cmd, 8)
-        verify(s, "esp32")
+        verify(s, chip)
         if s:
             cpus = {x[0] for x in s["segments"]}
             names = {v["name"]: int(k) for k, v in s["tasks"].items()}
-            on1 = {x[1] for x in s["segments"] if x[0] == 1}
-            check("esp32: both CPUs run tasks; low, mid and high (pinned) only on CPU 1",
-                  cpus == {0, 1} and {names["low"], names["mid"], names["high"]} <= on1
-                  and not any(x[0] == 0 and x[1] in (names["low"], names["mid"], names["high"]) for x in s["segments"]),
-                  (cpus, sorted(on1)))
+            if chip == "esp32":
+                on1 = {x[1] for x in s["segments"] if x[0] == 1}
+                check("esp32: both CPUs run tasks; low, mid and high (pinned) only on CPU 1",
+                      cpus == {0, 1} and {names["low"], names["mid"], names["high"]} <= on1
+                      and not any(x[0] == 0 and x[1] in (names["low"], names["mid"], names["high"]) for x in s["segments"]),
+                      (cpus, sorted(on1)))
+            else:
+                check("esp32c3: one CPU (the hello says so), every demo task runs on it",
+                      s.get("ncpus") == 1 and cpus == {0}
+                      and {"low", "mid", "high", "producer", "consumer", "worker"} <= set(names), (s.get("ncpus"), cpus))
         if docker:
             subprocess.run("docker ps -q --filter ancestor=" + image + " | xargs -r docker kill",
                            shell=True, capture_output=True)
     else:
-        check("esp32: build", False)
+        check(f"{chip}: build", False)
 print("ALL PASS" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

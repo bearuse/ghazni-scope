@@ -68,7 +68,7 @@
 | 타깃 | 기록기 | 연결 | 문서 |
 |---|---|---|---|
 | FreeRTOS V11 (Cortex-M 등) | `targets/freertos` (C 파일 하나) | UART, 디버그 프로브(RTT), 그 밖에 바이트를 보낼 수 있는 아무 길 | [FREERTOS.md](FREERTOS.md) |
-| ESP32 (ESP-IDF 5.x, CPU 2개) | 컴포넌트 `targets/esp-idf/ghazni_scope` | UART | [ESP-IDF.md](ESP-IDF.md) |
+| ESP32 (CPU 2개), ESP32-C3 (RISC-V, CPU 1개): ESP-IDF 5.x | 컴포넌트 `targets/esp-idf/ghazni_scope` | UART | [ESP-IDF.md](ESP-IDF.md) |
 | Ghazni | 커널에 내장 | UART, UDP(네트워크) | Ghazni 저장소의 `docs/SCOPE.md` |
 | 그 밖의 RTOS | 스트림 형식만 맞추면 됨 | | [PROTOCOL.md](PROTOCOL.md) |
 
@@ -169,6 +169,7 @@ make demo
 | `make demo-m3` | Cortex-M3 (QEMU의 ARM MPS2 보드), UART | clang, lld, qemu-system-arm |
 | `make -C examples/freertos-mps2 run-rtt` | 같은 것을 디버그 프로브(RTT) 방식으로 | 위와 같음 |
 | `make -C examples/esp-idf run` | ESP32, CPU 2개 (Espressif의 QEMU) | ESP-IDF 또는 Docker |
+| `make -C examples/esp-idf CHIP=esp32c3 run` | ESP32-C3, RISC-V, CPU 1개 (Espressif의 QEMU) | 위와 같음 |
 
 ---
 
@@ -213,9 +214,9 @@ void USART2_IRQHandler(void)
 }
 ```
 
-### 4.2 ESP32 (ESP-IDF)
+### 4.2 ESP32·ESP32-C3 (ESP-IDF)
 
-프로젝트의 `CMakeLists.txt`에 한 줄, `sdkconfig.defaults`에 몇 줄이면 됩니다. [ESP-IDF.md](ESP-IDF.md)를 보세요.
+같은 컴포넌트를 두 칩에서 씁니다. 프로젝트의 `CMakeLists.txt`에 한 줄, `sdkconfig.defaults`에 몇 줄이면 됩니다. [ESP-IDF.md](ESP-IDF.md)를 보세요.
 
 ### 4.3 PC에서 받는 방법
 
