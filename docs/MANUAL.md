@@ -61,6 +61,7 @@
 |---|---|---|---|
 | FreeRTOS V11 (Cortex-M 등) | `targets/freertos` (C 파일 하나) | UART, 디버그 프로브(RTT), 그 밖에 바이트를 보낼 수 있는 아무 길 | [FREERTOS.md](FREERTOS.md) |
 | ESP32 (CPU 2개), ESP32-C3 (RISC-V, CPU 1개): ESP-IDF 5.x | 컴포넌트 `targets/esp-idf/ghazni_scope` | UART | [ESP-IDF.md](ESP-IDF.md) |
+| Zephyr (v4.0) | 모듈 `targets/zephyr` | 콘솔 UART | [ZEPHYR.md](ZEPHYR.md) |
 | Ghazni | 커널에 내장 | UART, UDP(네트워크) | Ghazni 저장소의 `docs/SCOPE.md` |
 | 그 밖의 RTOS | 스트림 형식만 맞추면 됨 | | [PROTOCOL.md](PROTOCOL.md) |
 
@@ -165,6 +166,7 @@ make demo
 | `make -C examples/freertos-mps2 run-rtt` | 같은 것을 디버그 프로브(RTT) 방식으로 | 위와 같음 |
 | `make -C examples/esp-idf run` | ESP32, CPU 2개 (Espressif의 QEMU) | ESP-IDF 또는 Docker |
 | `make -C examples/esp-idf CHIP=esp32c3 run` | ESP32-C3, RISC-V, CPU 1개 (Espressif의 QEMU) | 위와 같음 |
+| `make -C examples/zephyr run` | Zephyr를 Linux 프로그램으로(native_sim) | Zephyr 소스(`ZEPHYR_BASE`), gcc, ninja |
 
 ---
 
@@ -212,6 +214,10 @@ void USART2_IRQHandler(void)
 ### 4.2 ESP32·ESP32-C3 (ESP-IDF)
 
 같은 컴포넌트를 두 칩에서 씁니다. 프로젝트의 `CMakeLists.txt`에 한 줄, `sdkconfig.defaults`에 몇 줄이면 됩니다. [ESP-IDF.md](ESP-IDF.md)를 보세요.
+
+### 4.2-1 Zephyr
+
+앱에 모듈 하나(`ZEPHYR_EXTRA_MODULES`에 `targets/zephyr`)와 `prj.conf`에 `CONFIG_TRACING=y`, `CONFIG_TRACING_USER=y`, `CONFIG_GHAZNI_SCOPE=y`를 넣습니다. 화면의 우선순위는 Zephyr의 숫자 그대로(작을수록 급함)입니다. [ZEPHYR.md](ZEPHYR.md)를 보세요.
 
 ### 4.3 PC에서 받는 방법
 

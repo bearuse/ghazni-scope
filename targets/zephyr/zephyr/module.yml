@@ -1,0 +1,6 @@
+# Ghazni Scope recorder as a Zephyr module (docs/ZEPHYR.md):
+#   west build ... -- -DZEPHYR_EXTRA_MODULES=<ghazni-scope>/targets/zephyr
+name: ghazni_scope
+build:
+  cmake: .
+  kconfig: Kconfig

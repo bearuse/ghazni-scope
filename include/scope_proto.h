@@ -21,6 +21,7 @@
 /* 'H' hello byte [5]: which system sends the stream */
 #define SCOPE_OS_GHAZNI     0
 #define SCOPE_OS_FREERTOS   1
+#define SCOPE_OS_ZEPHYR     2
 
 /* task ids in events: 0..0xFC tasks, the CPU's idle thread, nobody */
 #define SCOPE_IDLE  0xFF

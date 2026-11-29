@@ -1,5 +1,14 @@
 # 변경 이력
 
+## 0.10.0
+
+**Zephyr** ([docs/ZEPHYR.md](docs/ZEPHYR.md))
+- 모듈 `targets/zephyr`: `CONFIG_TRACING_USER`의 훅(스레드 전환, 준비, 기다림, 우선순위, 인터럽트)에 더해, 자기 `tracing_user.h`를 Zephyr의 것 앞에 두고(`#include_next`) `k_sem`·`k_mutex`·`k_msgq`·`k_sleep` 훅을 바꿔 끼워 무엇을 기다리는지, 누가 주고 받았는지를 기록. Zephyr의 파일은 고치지 않음
+- 스트림의 OS 번호 2(Zephyr). 우선순위는 127 − Zephyr의 우선순위로 보내고 화면은 Zephyr의 숫자로 보여 줌
+- 예제 `examples/zephyr`(FreeRTOS 예제와 같은 이야기): `native_sim`에서 `make -C examples/zephyr run`(west 작업 공간 없이 CMake로, 크로스 컴파일러 없이)
+- 시험 `tests/run_freertos.py zephyr`(8가지)와 CI 작업(Zephyr v4.0.0)
+- 스크린샷 `zephyr-trace.png`
+
 ## 0.9.0
 
 **두 기록 비교** (매뉴얼 8.3절)
