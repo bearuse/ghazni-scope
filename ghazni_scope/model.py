@@ -111,6 +111,7 @@ class Model:
         self.frames = 0
         self.seq_next = None
         self.gaps = 0
+        self.damaged = 0                                     # event frames dropped: not possible as sent
         self.stats = {}                 # id -> latest stats dict
         self.load = Log(maxlen=1200)   # (t, {id: percent}) every 100 ms
         self._prev_stats = None
@@ -190,6 +191,16 @@ class Model:
                 if self.seq_next is not None and f["first"] != self.seq_next and f["first"] > self.seq_next:
                     self.gaps += 1
                 self.lost_total += f["lost"]
+                # a frame cut or mixed with other bytes on the way (a serial line has no
+                # checksum) can still decode: an event of a CPU beyond those the stream
+                # announced (and beyond CPU 1: Ghazni on the second core of two says
+                # one CPU), or of no known type, says so. The whole frame is dropped
+                top = max(self.ncpus, 2)
+                if any(ev[2] >= top or ev[1] not in TEV for ev in f["events"]):
+                    self.damaged += 1
+                    self.seq_next = f["first"] + len(f["events"])
+                    self.version += 1
+                    return
                 for ev in f["events"]:
                     self._event(*ev)
                 self.seq_next = f["first"] + len(f["events"])
@@ -243,7 +254,7 @@ class Model:
         self.scope_us, self.scope_pct, self._scope_prev = 0, 0.0, None
         self._prev_stats = None
         self.seq_next = None
-        self.events_total = self.lost_total = self.gaps = 0
+        self.events_total = self.lost_total = self.gaps = self.damaged = 0
 
     def _t(self, tick):
         if self.t0 is None:
@@ -641,7 +652,7 @@ class Model:
                 "console": [l for _, l in list(self.console)[-200:]],
                 "console_n": self.console_n,
                 "counters": {"events": self.events_total, "lost": self.lost_total,
-                             "gaps": self.gaps, "frames": self.frames,
+                             "gaps": self.gaps, "damaged": self.damaged, "frames": self.frames,
                              "udp_rejected": getattr(self, "udp_rejected", 0),
                              "switch_per_s": round(rate[1]), "irq_per_s": round(rate[2])},
                 "connected": self.connected, "streaming": self.streaming,

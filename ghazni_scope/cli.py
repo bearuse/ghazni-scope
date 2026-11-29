@@ -623,7 +623,8 @@ def summary(model):
     s = model.snapshot()
     c = s["counters"]
     print(f"scope: {c['events']} events, {c['lost']} lost, {c['frames']} frames, "
-          f"{len(s['segments'])} run segments, {s['ncpus']} CPU(s), {len(s['tasks'])} tasks")
+          f"{len(s['segments'])} run segments, {s['ncpus']} CPU(s), {len(s['tasks'])} tasks"
+          + (f", {c['damaged']} damaged frames dropped" if c.get("damaged") else ""))
     for row in s["table"]:
         if row["runs"]:
             print(f"  {row['name']:<11} runs {row['runs']:6}  cpu {row['cpu_pct']:5.1f} %  "
@@ -668,9 +669,10 @@ def fail_on_results(conds, s, streamed):
         if not streamed:
             out.append({"condition": c, "passed": False, "detail": "no stream"})
         elif c == "lost":
-            n, gaps = s["counters"]["lost"], s["counters"]["gaps"]
-            out.append({"condition": c, "passed": not n and not gaps,
-                        "detail": f"{n} events lost, {gaps} gaps" if n or gaps else "nothing lost"})
+            n, gaps, bad = s["counters"]["lost"], s["counters"]["gaps"], s["counters"].get("damaged", 0)
+            out.append({"condition": c, "passed": not n and not gaps and not bad,
+                        "detail": f"{n} events lost, {gaps} gaps, {bad} damaged frames" if n or gaps or bad
+                        else "nothing lost"})
         else:
             tr = by_text.get(c)
             n = tr["hits"] if tr else 0

@@ -503,6 +503,20 @@ with tempfile.TemporaryDirectory() as tmp:
     check("long recording through the tool: opened in the page (/load, to disk), long; back to --replay's own file after",
           up.get("ok") and up.get("long") and info2.get("long") and back.get("ok") and info3.get("long"), (up, info2.get("long"), info3.get("long")))
 
+# ---- a damaged frame (a serial line has no checksum): an event of a CPU the
+# stream never announced: the frame is dropped and counted, nothing drawn from it
+print("=== damaged frames ===")
+dm2 = _M()
+dm2.frame({"kind": "hello", "hz": 1000, "ncpus": 2, "repeat": False, "os": "FreeRTOS",
+           "tasks": [{"id": 0, "name": "a", "prio": 1}]})
+dm2.frame({"kind": "events", "first": 0, "lost": 0, "events": [(1, 1, 0, 0xFE, 0, 2), (2, 1, 1, 0xFE, 0, 2)]})
+dm2.frame({"kind": "events", "first": 2, "lost": 0, "events": [(3, 1, 6, 0, 0xFE, 2), (4, 1, 0, 0, 0xFE, 2)]})   # CPU 6
+dm2.frame({"kind": "events", "first": 4, "lost": 0, "events": [(5, 1, 1, 0xFE, 0, 2)]})
+sd = dm2.snapshot()
+check("damaged frame: an event of a CPU not announced -> the frame dropped and counted, no gap after it",
+      sd["counters"]["damaged"] == 1 and sd["counters"]["gaps"] == 0 and sd["counters"]["events"] == 3
+      and all(x[0] in (0, 1) for x in sd["segments"] + sd["open"]), (sd["counters"], sd["open"]))
+
 # ---- other devices: --bind with a token (127.0.0.2 stands in for a LAN address)
 print("=== web view for other devices ===")
 import socket as _so, urllib.request as _ur, urllib.error as _ue, time as _tm    # noqa: E402
