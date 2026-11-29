@@ -25,7 +25,7 @@ fails = 0
 
 def check(name, ok, detail=""):
     global fails
-    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + ("" if ok else f": {str(detail)[:400]}"))
+    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + ("" if ok else f": {str(detail)[:1500]}"))
     fails += not ok
 
 
@@ -96,8 +96,11 @@ def verify(s, target):
           and comm.get((obj["samples"], "ntw", names["consumer"]), 0) > 10
           and comm.get((1, "isig", obj["isr_sem"]), 0) > 20
           and comm.get((obj["isr_sem"], "ntw", names["isr_handler"]), 0) > 20,
-          [comm.get(k, 0) for k in ((names["producer"], "ntfn", obj["samples"]), (obj["samples"], "ntw", names["consumer"]),
-                                    (1, "isig", obj["isr_sem"]), (obj["isr_sem"], "ntw", names["isr_handler"]))])
+          ([comm.get(k, 0) for k in ((names["producer"], "ntfn", obj["samples"]), (obj["samples"], "ntw", names["consumer"]),
+                                    (1, "isig", obj["isr_sem"]), (obj["isr_sem"], "ntw", names["isr_handler"]))],
+          # on failure: who had the CPU, and how the consumer blocked (state: count)
+          {r["name"]: (r["runs"], r["cpu_pct"], r["max_lat_ms"]) for r in s["table"]},
+          __import__("collections").Counter((b[3], b[5]) for b in blk if b[0] == names["consumer"])))
     texts = [t[3] for t in s["texts"]]
     check(f"{target}: printf text, state machine, user values",
           any(t.startswith("sample ") and t.endswith(" processed") for t in texts)
