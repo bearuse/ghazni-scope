@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End to end: build the demo (examples/common/demo.c for FreeRTOS,
-examples/zephyr for Zephyr) for a target, run it, read its stream with
+examples/zephyr for Zephyr, examples/threadx-mps2 for ThreadX) for a target, run it, read its stream with
 ghazni-scope --check and check what the Scope saw.
 
     tests/run_freertos.py posix     FreeRTOS on Linux (POSIX port)
@@ -16,6 +16,8 @@ ghazni-scope --check and check what the Scope saw.
                                     needs ZEPHYR_BASE (a Zephyr tree) and its Python packages
     tests/run_freertos.py zephyr-m3 the same on Cortex-M3 in QEMU: also ZEPHYR_SDK_INSTALL_DIR
                                     (the ARM toolchain) and ZMODS (the cmsis module)
+    tests/run_freertos.py threadx   ThreadX (examples/threadx-mps2) on Cortex-M3 in QEMU: the
+                                    stream, a snapshot of a running board, a flight recorder after a crash
     tests/run_freertos.py           all of them (skipped where the tools are missing)
 """
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -218,6 +220,99 @@ def zephyr_verify(s, tag, irq, native=True):
           (texts[:2], {k: (v["cpu_ms"], v["stack"]) for k, v in tab.items()}))
 
 
+def threadx_verify(s, tag="threadx"):
+    """the ThreadX demo (examples/threadx-mps2/main.c)"""
+    if not s:
+        check(f"{tag}: the stream started", False, "no summary")
+        return
+    names = {v["name"]: int(k) for k, v in s["tasks"].items()}
+    c, o = s["counters"], s["objects"]
+    check(f"{tag}: stream from ThreadX, events and no loss",
+          s["os"] == "ThreadX" and c["events"] > 5000 and c["lost"] == 0 and c["gaps"] == 0, (s["os"], c))
+    check(f"{tag}: threads named, ThreadX's own timer thread among them",
+          {"producer", "consumer", "low", "mid", "high", "controller", "worker", "isr_handler", "logger", "printer",
+           "tracer", "System Timer Th"} == set(names), sorted(names))
+    prio = {v["name"]: v.get("prio") for v in s["tasks"].values()}
+    check(f"{tag}: priorities carried as 127 - ThreadX's (higher = more urgent): high 5 -> 122, tracer 31 -> 96",
+          prio.get("high") == 122 and prio.get("low") == 118 and prio.get("tracer") == 96, prio)
+    kinds = dict(zip(o["notifications"], o["ntfn_kinds"]))
+    want = {"samples": "queue", "log_q": "queue", "bus_lock": "mutex", "done": "semaphore", "isr_sem": "semaphore",
+            "log_sem": "semaphore", "flags": "event group"}
+    check(f"{tag}: objects found by the recorder, with ThreadX's names and their kinds", kinds == want, kinds)
+    if kinds != want:
+        return
+    obj = {n: i for i, n in enumerate(o["notifications"])}
+    blk = s["blocked"] + [x[:6] for x in s["open_blocked"]]
+    def blocked_on(task, name, state):
+        return any(b[0] == names[task] and b[4] == 2 and b[5] == obj[name] and b[3] == state for b in blk)
+    check(f"{tag}: blocking reasons read from the thread: consumer on the queue (receiving), producer on it "
+          "(sending, full), high on the mutex, worker on the event flags, isr_handler and logger on semaphores, "
+          "printer on log_q",
+          blocked_on("consumer", "samples", 4) and blocked_on("producer", "samples", 3)
+          and blocked_on("high", "bus_lock", 4) and blocked_on("worker", "flags", 6)
+          and blocked_on("isr_handler", "isr_sem", 4) and blocked_on("logger", "log_sem", 4)
+          and blocked_on("printer", "log_q", 4),
+          __import__("collections").Counter((b[0], b[3], b[5]) for b in blk if b[4] == 2))
+    check(f"{tag}: tx_thread_sleep seen as sleep", any(b[3] == 7 and b[0] == names["producer"] for b in blk), blk[:5])
+    holds = [h for h in s["holds"] if h[0] == obj["bus_lock"]]
+    check(f"{tag}: mutex holders: low for ~30 ms, high briefly",
+          any(h[1] == names["low"] and 0.02 < h[3] - h[2] < 0.06 for h in holds)
+          and any(h[1] == names["high"] for h in holds), holds[:6])
+    pr = [tuple(p[1:]) for p in s["prios"]]
+    check(f"{tag}: priority inheritance (TX_INHERIT) every cycle: low 9 -> 5 and back (118 -> 122 -> 118)",
+          pr.count((names["low"], 122, 118)) >= 4 and pr.count((names["low"], 118, 122)) >= 4, pr[:6])
+    q = [x[2] for x in s["semcount"] if x[1] == obj["samples"]]
+    check(f"{tag}: queue fill level rises to full (8) and falls to 0", q and max(q) == 8 and min(q) == 0, sorted(set(q)))
+    check(f"{tag}: semaphore counts", any(x[1] == obj["done"] and x[2] == 1 for x in s["semcount"])
+          and any(x[1] == obj["isr_sem"] for x in s["semcount"]), s["semcount"][:6])
+    comm = {(x[0], x[1], x[2]): x[3] for x in s["comm"]}
+    flows = [(names["producer"], "ntfn", obj["samples"]), (obj["samples"], "ntw", names["consumer"]),
+             (24, "isig", obj["isr_sem"]), (obj["isr_sem"], "ntw", names["isr_handler"]),
+             (names["System Timer Th"], "ntfn", obj["log_sem"]), (obj["log_sem"], "ntw", names["logger"]),
+             (names["logger"], "ntfn", obj["log_q"]), (obj["log_q"], "ntw", names["printer"]),
+             (names["controller"], "ntfn", obj["flags"]), (obj["flags"], "ntw", names["worker"]),
+             (obj["bus_lock"], "ntw", names["high"]), (15, "irqw", names["System Timer Th"])]
+    got = [comm.get(k, 0) for k in flows]
+    span = s["now"]
+    check(f"{tag}: who wakes whom: producer -> samples -> consumer, timer0 -> isr_sem -> isr_handler, "
+          "the timer thread -> log_sem -> logger -> log_q -> printer, controller -> flags -> worker, "
+          "bus_lock -> high, SysTick -> the timer thread",
+          got[0] > 100 and got[1] > 10 and got[2] >= span / 0.02 * 0.6 and got[3] >= got[2] * 0.9
+          and all(g >= span / 0.1 * 0.6 for g in got[4:8]) and got[8] > 5 and got[9] > 5 and got[10] >= 4
+          and got[11] > 100
+          and not any(k[1] == "ntw" and k[2] == names["low"] for k in comm),     # inheritance is no wake-up
+          list(zip(flows, got)))
+    isr = {x[0]: x for x in s["isr_stats"]}
+    st = sorted(x[3] for x in s["isr"] if x[2] == 15)
+    p99 = st[len(st) * 99 // 100] if st else 1      # (the first few ms: interrupts held off at start-up)
+    starts = sorted(x[0] for x in s["isr"] if x[2] == 24)
+    gaps = sorted(b - a for a, b in zip(starts, starts[1:]))
+    med = gaps[len(gaps) // 2] if gaps else 0
+    check(f"{tag}: interrupts by exception number: SysTick (15) at 1 kHz taking microseconds, timer0 (24) every 20 ms, with handler times",
+          o["irqs"].get("15") == "SysTick" and o["irqs"].get("24") == "timer0" and 24 in isr and isr[24][3] > 0
+          and 15 in isr and isr[15][1] >= span * 1000 * 0.6 and p99 < 0.0002 and 0.015 <= med <= 0.03,
+          (o["irqs"], s["isr_stats"], round(med, 4), p99))
+    texts = [t[3] for t in s["texts"]]
+    check(f"{tag}: printf text, state machine, user values",
+          any(t.startswith("sample ") and t.endswith(" processed") for t in texts)
+          and any("waited" in t for t in texts) and any(t.startswith("log #") for t in texts)
+          and {x[3] for x in s["states"]} >= {"IDLE", "MEASURE", "SEND"} and len(s["users"]) > 10,
+          (texts[:3], s["states"][:3]))
+    hp = s["heap_now"].get(str(names["consumer"]))
+    allocs = [h for h in s["heap"] if h[1] == names["consumer"] and h[2] == 0] if "heap" in s else None
+    check(f"{tag}: byte pool: consumer's tx_byte_allocate / tx_byte_release seen, no warnings",
+          hp and hp[1] > 0 and hp[0] <= 256 and not s["heap_warn"], (hp, s["heap_warn"][:3]))
+    tab = {r["name"]: r for r in s["table"]}
+    check(f"{tag}: statistics: CPU time and stack use per thread (ThreadX's stack fill), the tracer under 10 %",
+          tab["low"]["cpu_ms"] > 0 and tab["mid"]["cpu_ms"] > tab["low"]["cpu_ms"]
+          and 0 < tab["consumer"]["stack"][0] < tab["consumer"]["stack"][1] == 1024
+          and tab["tracer"]["cpu_ms"] < 0.10 * s["now"] * 1000,
+          {k: (v["cpu_ms"], v["stack"]) for k, v in tab.items()})
+    check(f"{tag}: switches and run segments, the CPU idle in between",
+          len(s["segments"]) > 2000 and c["switch_per_s"] > 300
+          and any(x[1] == "switch" and x[4] == 255 for x in s["events"]), (len(s["segments"]), c))
+
+
 def live_stream(cmd, secs):
     """The browser's view of the stream: the full snapshot plus the live deltas
     -> (events, run segments) as the page would hold them, and a full snapshot after."""
@@ -262,7 +357,8 @@ def make(d, *args):
     return r.returncode == 0
 
 
-targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "mps2-snapshot", "esp32", "esp32c3", "zephyr", "zephyr-m3"]
+targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "mps2-snapshot", "esp32", "esp32c3", "zephyr", "zephyr-m3",
+                           "threadx"]
 if "posix" in targets:
     print("=== FreeRTOS on Linux (POSIX port) ===")
     if make("freertos-posix"):
@@ -500,5 +596,55 @@ for tag in ("zephyr", "zephyr-m3"):
                   {k: (v["cpu_ms"], v["max_run_ms"]) for k, v in tab.items()})
     else:
         check(f"{tag}: build", False)
+if "threadx" in targets:
+    print("=== ThreadX on Cortex-M3 (QEMU mps2-an385) ===")
+    if not shutil.which(QEMU) or not shutil.which("clang") or not shutil.which("ld.lld"):
+        print("  [SKIP] needs qemu-system-arm, clang and ld.lld")
+        if sys.argv[1:]:
+            fails += 1
+    elif not os.path.exists(os.path.join(ROOT, "third_party", "threadx", "common", "inc", "tx_api.h")):
+        print("  [SKIP] needs ThreadX: git submodule update --init third_party/threadx")
+        if sys.argv[1:]:
+            fails += 1
+    elif make("threadx-mps2") and make("threadx-mps2", "snapshot"):
+        import socket
+        txd = os.path.join(ROOT, "examples", "threadx-mps2")
+        elf = os.path.join(txd, "build", "demo.elf")
+        threadx_verify(scope(f"{QEMU} -M mps2-an385 -display none -monitor none -serial stdio -kernel {elf}", 5))
+
+        def tx_snapshot(elf, after_s):
+            so = socket.socket(); so.bind(("127.0.0.1", 0)); gport = so.getsockname()[1]; so.close()
+            q = subprocess.Popen([QEMU, "-M", "mps2-an385", "-display", "none", "-monitor", "none", "-serial", "null",
+                                  "-gdb", f"tcp:127.0.0.1:{gport}", "-kernel", elf],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(after_s)
+                return scope(None, 0, ["--snapshot-gdb", f"127.0.0.1:{gport}", "--elf", elf])
+            finally:
+                q.kill()
+                q.wait()
+        a = tx_snapshot(elf, 2.0)
+        an = {v["name"] for v in a["tasks"].values()} if a else set()
+        ak = dict(zip(a["objects"]["notifications"], a["objects"]["ntfn_kinds"])) if a else {}
+        check("threadx: snapshot of the running board through QEMU's GDB server: the ring's last 2048 events, "
+              "thread and object names",
+              a and a["os"] == "ThreadX" and a["counters"]["events"] == 2048 and {"producer", "consumer", "tracer"} <= an
+              and ak.get("samples") == "queue" and ak.get("bus_lock") == "mutex" and len(a["segments"]) > 100,
+              a and (a["os"], a["counters"], sorted(an), ak))
+        c = tx_snapshot(os.path.join(txd, "build-snap", "demo.elf"), 3.0)
+        if c:
+            cnames = {int(k): v["name"] for k, v in c["tasks"].items()}
+            sw = [e for e in c["events"] if e[1] == "switch"]
+            texts = [t[3] for t in c["texts"]]
+        # 8192 events: the last ~1.2 s (the timer thread runs at every tick a sleep ends)
+        check("threadx: flight recorder (no tracer, no stream) after a crash at 1.5 s: the ring full of the "
+              "events before it, the last switch into crasher, its last words last",
+              c and "tracer" not in cnames.values() and c["counters"]["events"] == 8192
+              and c["now"] > 0.8 and cnames.get(sw[-1][4]) == "crasher"
+              and texts and texts[-1] == "about to crash" and c["events"][-1][1] == "print",
+              c and (c["counters"], c["now"], texts[-2:], [(e[0], cnames.get(e[4])) for e in sw[-2:]],
+                     c["events"][-3:]))
+    else:
+        check("threadx: build", False)
 print("ALL PASS" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

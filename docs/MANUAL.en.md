@@ -64,6 +64,7 @@ It answers questions like these:
 | FreeRTOS V11 (Cortex-M and others) | `targets/freertos` (one C file) | UART, a debug probe (RTT), any other way to send bytes | [FREERTOS.md](FREERTOS.md) |
 | ESP32 (two CPUs), ESP32-C3 (RISC-V, one CPU): ESP-IDF 5.x | the component `targets/esp-idf/ghazni_scope` | UART | [ESP-IDF.md](ESP-IDF.md) |
 | Zephyr (v4.0) | the module `targets/zephyr` | the console UART | [ZEPHYR.md](ZEPHYR.md) |
+| Eclipse ThreadX (6.5, Cortex-M) | `targets/threadx` (one C file; ThreadX itself unchanged) | UART, or any other way to send bytes | [THREADX.md](THREADX.md) (Korean) |
 | Ghazni | built into the kernel | UART, UDP (network) | `docs/SCOPE.md` in the Ghazni repository |
 | any other RTOS | send the stream format | | [PROTOCOL.md](PROTOCOL.md) |
 
@@ -171,6 +172,7 @@ How to read this scene in detail: [7.1](#71-a-high-priority-task-is-late-priorit
 | `make -C examples/esp-idf CHIP=esp32c3 run` | ESP32-C3, RISC-V, one CPU (Espressif's QEMU) | the same |
 | `make -C examples/zephyr run` | Zephyr as a Linux program (native_sim) | a Zephyr tree (`ZEPHYR_BASE`), gcc, ninja |
 | `make -C examples/zephyr BOARD=qemu_cortex_m3 ZMODS=~/cmsis run` | Zephyr on Cortex-M3 (QEMU) | the above, the Zephyr SDK's ARM toolchain, the cmsis module ([ZEPHYR.md](ZEPHYR.md) section 2) |
+| `make -C examples/threadx-mps2 run` | ThreadX on Cortex-M3 (QEMU's ARM MPS2 board) | clang, lld, qemu-system-arm, `git submodule update --init third_party/threadx` |
 
 ---
 
@@ -226,6 +228,10 @@ The same component works on both chips: one line in the project's `CMakeLists.tx
 ### 4.2-1 Zephyr
 
 Add the module (`targets/zephyr` in `ZEPHYR_EXTRA_MODULES`) and to `prj.conf` `CONFIG_TRACING=y`, `CONFIG_TRACING_USER=y`, `CONFIG_GHAZNI_SCOPE=y`. The page shows Zephyr's own priority numbers (lower is more urgent). See [ZEPHYR.md](ZEPHYR.md).
+
+### 4.2-2 ThreadX
+
+Add one C file (`targets/threadx/scope_threadx.c`) to the build, pass three compiler options (`-DTX_INCLUDE_USER_DEFINE_FILE -DTX_ENABLE_EVENT_TRACE -DTX_ENABLE_EXECUTION_CHANGE_NOTIFY`, to the assembly files too), put `#include "scope_threadx.h"` at the end of `tx_user.h` and call `scope_init()` first thing in `tx_application_define`. ThreadX's sources stay as they are. Threads and objects keep the names given to ThreadX when they were created; priorities are shown as ThreadX's own (0 is the most urgent). Interrupt handlers call `_tx_execution_isr_enter()` / `_tx_execution_isr_exit()` first and last. See [THREADX.md](THREADX.md).
 
 ### 4.3 Receiving on the PC
 
@@ -563,7 +569,7 @@ make -C examples/freertos-mps2 run-snapshot
 
 This runs the Cortex-M3 demo built as a flight recorder in QEMU. After 1.5 s the task `crasher` leaves "about to crash" and executes an invalid instruction: a HardFault, and the board stops. The snapshot taken at 3 s shows, at the very end, the switch to `crasher` and its last words, and nothing after (even the interrupts are blocked). On a real board this is how you see "what ran last".
 
-`tests/run_freertos.py mps2-snapshot` checks both (a running board's snapshot, a crashed board post-mortem). ESP32 (two CPUs) was tried once by hand through Espressif QEMU's GDB server (both CPUs' rings read and merged; not an automated test). Zephyr works with the same command (flight recorder: `CONFIG_GHAZNI_SCOPE_SNAPSHOT=y`; `tests/run_freertos.py zephyr-m3` checks a running board's snapshot). Not tried yet with real probes (J-Link, ST-Link, ESP32's OpenOCD).
+`tests/run_freertos.py mps2-snapshot` checks both (a running board's snapshot, a crashed board post-mortem). ESP32 (two CPUs) was tried once by hand through Espressif QEMU's GDB server (both CPUs' rings read and merged; not an automated test). Zephyr works with the same command (flight recorder: `CONFIG_GHAZNI_SCOPE_SNAPSHOT=y`; `tests/run_freertos.py zephyr-m3` checks a running board's snapshot). So does ThreadX (`-DSCOPE_SNAPSHOT=1`; `tests/run_freertos.py threadx` checks a running board's snapshot and a crashed board's flight recorder). Not tried yet with real probes (J-Link, ST-Link, ESP32's OpenOCD).
 
 ### 8.3 Comparing two recordings (before and after)
 

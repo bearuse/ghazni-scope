@@ -1,3 +1,6 @@
 [submodule "third_party/FreeRTOS-Kernel"]
 	path = third_party/FreeRTOS-Kernel
 	url = https://github.com/FreeRTOS/FreeRTOS-Kernel
+[submodule "third_party/threadx"]
+	path = third_party/threadx
+	url = https://github.com/eclipse-threadx/threadx

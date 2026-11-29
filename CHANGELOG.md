@@ -1,5 +1,23 @@
 # 변경 이력
 
+## 0.14.0
+
+**Eclipse ThreadX 지원** ([docs/THREADX.md](docs/THREADX.md))
+- 기록기 `targets/threadx`(C 파일 하나). ThreadX 소스는 고치지 않음: ThreadX 자신의 두 기능을 씀
+  - `TX_ENABLE_EXECUTION_CHANGE_NOTIFY`: 포트가 문맥 전환(`_tx_execution_thread_enter`/`_exit`)과 인터럽트(`_tx_execution_isr_enter`/`_exit`) 때 부르는 함수를 기록기가 제공
+  - `TX_ENABLE_EVENT_TRACE`: 추적 지점 `TX_TRACE_IN_LINE_INSERT`를 기록기로(ThreadX의 추적 버퍼는 안 씀): 깨어남, 세마포어·mutex·큐·이벤트 플래그, 우선순위 변경, 바이트 풀 해제. 할당은 `TX_BYTE_ALLOCATE_EXTENSION`
+- 왜 멈췄나는 전환될 때 스레드 자신의 상태(`tx_thread_state`, `tx_thread_suspend_control_block`)로: 큐 받기·보내기, 세마포어, mutex, 이벤트 플래그, sleep, suspend. 기다리던 호출이 끝난 것(받음, 시간 초과)은 깨울 때
+- 스레드와 객체는 처음 볼 때 주소로 찾고 이름은 ThreadX의 것 그대로. idle 스레드가 없는 ThreadX의 기다림은 CPU의 idle로
+- 우선순위는 127 − ThreadX의 우선순위로 보내고(스트림의 OS 번호 3) 화면은 ThreadX의 숫자로. mutex 상속 때의 `TX_PRIORITY_CHANGE`(준비 목록에서 뺐다 넣기)는 깨어남으로 세지 않음
+- 스냅숏(`--snapshot-gdb`)과 비행 기록기(`-DSCOPE_SNAPSHOT=1`)
+- 예제 `examples/threadx-mps2`: QEMU의 Cortex-M3(mps2-an385), clang. FreeRTOS 예제와 같은 이야기(큐, 상속, 세마포어, 이벤트 플래그, 인터럽트, 응용 타이머, 바이트 풀)
+- ThreadX를 서브모듈 `third_party/threadx`로(v6.5.2.202603b, MIT)
+- 시험 `tests/run_freertos.py threadx`(19가지), CI 작업. 스크린샷 `threadx-trace.png`
+- 매뉴얼 4.2-2절(한국어·영어), README, PROTOCOL(OS 번호 3)
+
+**고친 것**
+- 화면의 Memory Heap 설명이 Zephyr에서 "힙은 아직 기록하지 않습니다"라고 나오던 것(0.11.0부터 `k_malloc`/`k_free`를 기록함)
+
 ## 0.13.0
 
 **긴 기록** (매뉴얼 8.4절)

@@ -62,6 +62,7 @@
 | FreeRTOS V11 (Cortex-M 등) | `targets/freertos` (C 파일 하나) | UART, 디버그 프로브(RTT), 그 밖에 바이트를 보낼 수 있는 아무 길 | [FREERTOS.md](FREERTOS.md) |
 | ESP32 (CPU 2개), ESP32-C3 (RISC-V, CPU 1개): ESP-IDF 5.x | 컴포넌트 `targets/esp-idf/ghazni_scope` | UART | [ESP-IDF.md](ESP-IDF.md) |
 | Zephyr (v4.0) | 모듈 `targets/zephyr` | 콘솔 UART | [ZEPHYR.md](ZEPHYR.md) |
+| Eclipse ThreadX (6.5, Cortex-M) | `targets/threadx` (C 파일 하나, ThreadX는 고치지 않음) | UART, 그 밖에 바이트를 보낼 수 있는 아무 길 | [THREADX.md](THREADX.md) |
 | Ghazni | 커널에 내장 | UART, UDP(네트워크) | Ghazni 저장소의 `docs/SCOPE.md` |
 | 그 밖의 RTOS | 스트림 형식만 맞추면 됨 | | [PROTOCOL.md](PROTOCOL.md) |
 
@@ -168,6 +169,7 @@ make demo
 | `make -C examples/esp-idf CHIP=esp32c3 run` | ESP32-C3, RISC-V, CPU 1개 (Espressif의 QEMU) | 위와 같음 |
 | `make -C examples/zephyr run` | Zephyr를 Linux 프로그램으로(native_sim) | Zephyr 소스(`ZEPHYR_BASE`), gcc, ninja |
 | `make -C examples/zephyr BOARD=qemu_cortex_m3 ZMODS=~/cmsis run` | Zephyr, Cortex-M3 (QEMU) | 위 + Zephyr SDK의 ARM 컴파일러, cmsis 모듈 ([ZEPHYR.md](ZEPHYR.md) 2절) |
+| `make -C examples/threadx-mps2 run` | ThreadX, Cortex-M3 (QEMU의 ARM MPS2 보드) | clang, lld, qemu-system-arm, `git submodule update --init third_party/threadx` |
 
 ---
 
@@ -219,6 +221,10 @@ void USART2_IRQHandler(void)
 ### 4.2-1 Zephyr
 
 앱에 모듈 하나(`ZEPHYR_EXTRA_MODULES`에 `targets/zephyr`)와 `prj.conf`에 `CONFIG_TRACING=y`, `CONFIG_TRACING_USER=y`, `CONFIG_GHAZNI_SCOPE=y`를 넣습니다. 화면의 우선순위는 Zephyr의 숫자 그대로(작을수록 급함)입니다. [ZEPHYR.md](ZEPHYR.md)를 보세요.
+
+### 4.2-2 ThreadX
+
+C 파일 하나(`targets/threadx/scope_threadx.c`)를 빌드에 넣고, 컴파일 옵션 세 개(`-DTX_INCLUDE_USER_DEFINE_FILE -DTX_ENABLE_EVENT_TRACE -DTX_ENABLE_EXECUTION_CHANGE_NOTIFY`, 어셈블리 파일에도)를 주고, `tx_user.h`의 맨 끝에 `#include "scope_threadx.h"`, `tx_application_define`의 맨 앞에 `scope_init()`을 부릅니다. ThreadX 소스는 고치지 않습니다. 스레드와 객체의 이름은 ThreadX에 만들 때 준 이름 그대로 나오고, 우선순위는 ThreadX의 숫자 그대로(0이 가장 급함)입니다. 인터럽트 처리기는 처음과 끝에 `_tx_execution_isr_enter()` / `_tx_execution_isr_exit()`를 부릅니다. [THREADX.md](THREADX.md)를 보세요.
 
 ### 4.3 PC에서 받는 방법
 
@@ -558,7 +564,7 @@ make -C examples/freertos-mps2 run-snapshot
 
 비행 기록기 모드로 빌드한 Cortex-M3 데모를 QEMU에서 돌립니다. 1.5초 뒤 `crasher` 태스크가 "about to crash"를 남기고 잘못된 명령을 실행해 HardFault로 멈춥니다. 3초 뒤 스냅숏을 읽으면, 화면의 맨 끝에 `crasher`로 전환된 것과 그 마지막 글이 보이고 그 뒤로는 아무것도 없습니다(인터럽트까지 막힘). 실제 보드에서 같은 일이 생기면 이렇게 "무엇이 마지막에 돌았나"를 봅니다.
 
-`tests/run_freertos.py mps2-snapshot`이 이 두 가지(도는 보드의 스냅숏, 멈춘 보드의 사후 분석)를 확인합니다. ESP32(CPU 2개)는 Espressif QEMU의 GDB 서버로 손으로 한 번 해 봤습니다(두 CPU의 링을 합쳐 읽음; 자동 시험은 아님). Zephyr도 같은 명령으로 됩니다(비행 기록기는 `CONFIG_GHAZNI_SCOPE_SNAPSHOT=y`, `tests/run_freertos.py zephyr-m3`가 도는 보드의 스냅숏을 확인). 실제 프로브(J-Link, ST-Link, ESP32의 OpenOCD)로는 아직 해 보지 않았습니다.
+`tests/run_freertos.py mps2-snapshot`이 이 두 가지(도는 보드의 스냅숏, 멈춘 보드의 사후 분석)를 확인합니다. ESP32(CPU 2개)는 Espressif QEMU의 GDB 서버로 손으로 한 번 해 봤습니다(두 CPU의 링을 합쳐 읽음; 자동 시험은 아님). Zephyr도 같은 명령으로 됩니다(비행 기록기는 `CONFIG_GHAZNI_SCOPE_SNAPSHOT=y`, `tests/run_freertos.py zephyr-m3`가 도는 보드의 스냅숏을 확인). ThreadX도 같습니다(`-DSCOPE_SNAPSHOT=1`, `tests/run_freertos.py threadx`가 도는 보드의 스냅숏과 죽은 보드의 비행 기록기를 확인). 실제 프로브(J-Link, ST-Link, ESP32의 OpenOCD)로는 아직 해 보지 않았습니다.
 
 ### 8.3 두 기록 비교하기 (고치기 전과 후)
 

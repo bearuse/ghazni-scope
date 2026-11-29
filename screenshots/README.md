@@ -150,3 +150,13 @@ mutex `bus_lock` 하나에 일어난 일을 시간순으로 봅니다. 매 주�
 - `low`(9)가 `k_mutex` `bus_lock`을 잡고 일하는 동안 `high`(5)가 `lock bus_lock`으로 막히고, `low`의 우선순위가 9 → 5로 오릅니다(오른쪽 액터 목록과 레이블의 숫자는 Zephyr의 숫자: 작을수록 급함).
 - `mid`(6)는 `low`가 mutex를 놓은 뒤에야 돕니다.
 - `sys_clock` 열은 시스템 시계 인터럽트, `semaphore isr_sem` 열은 그 안의 k_timer 함수가 준 세마포어입니다.
+
+### ThreadX: 우선순위 역전과 상속
+![ThreadX](threadx-trace.png)
+
+`examples/threadx-mps2`를 QEMU의 Cortex-M3(mps2-an385)에서 받은 화면입니다([docs/THREADX.md](../docs/THREADX.md)).
+
+- `low`(9)가 mutex `bus_lock`(TX_INHERIT)을 잡고 일하는 동안 `high`(5)가 `lock bus_lock`으로 막히고, `low`의 우선순위가 9 → 5로 오릅니다(숫자는 ThreadX의 숫자: 0이 가장 급함).
+- `mid`(6, 주황)는 `low`가 mutex를 놓은 뒤에야 50 ms 돕니다.
+- `SysTick` 열의 짧은 눈금이 1 ms마다 오는 ThreadX의 틱, `timer0` 열이 20 ms마다 `isr_sem`을 주는 인터럽트입니다.
+- 맨 왼쪽 `System Timer Th`는 ThreadX의 타이머 스레드입니다. sleep이 끝날 때마다 깨어나 일하고 스스로 `stopped`(suspend)합니다.
