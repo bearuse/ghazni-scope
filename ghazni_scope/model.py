@@ -70,6 +70,7 @@ class Model:
         self.ncpus = 1
         self.tasks = {}                 # id -> {"name", "prio"}
         self.t0 = None                  # first tick
+        self.fixed_t0 = None            # a window of a long recording: the file's first tick
         self.now = 0.0                  # latest event time (s)
         self.running = {}               # cpu -> (task, start)
         self.ready_since = {}           # task -> time it became ready
@@ -219,7 +220,7 @@ class Model:
 
     def _t(self, tick):
         if self.t0 is None:
-            self.t0 = tick
+            self.t0 = tick if self.fixed_t0 is None else self.fixed_t0
         return (tick - self.t0) / self.hz
 
     def _event(self, tick, typ, cpu, a, b, arg):

@@ -53,6 +53,8 @@ nav#views a:hover { background: var(--grid); }
 nav#views a.on { background: var(--navsel); border-left-color: var(--accent); font-weight: 600; }
 nav#views a svg { width: 15px; height: 15px; flex: 0 0 15px; stroke: currentColor; fill: none; stroke-width: 1.6; }
 #center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#recbar { background: var(--panel); border-bottom: 1px solid var(--line); height: 34px; flex: 0 0 34px; position: relative; display: none; }
+#recbar canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
 #overview { background: var(--panel); border-bottom: 1px solid var(--line); height: 64px; flex: 0 0 64px; position: relative; }
 #overview canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
 .view { flex: 1; min-height: 0; display: none; background: var(--panel); position: relative; }
@@ -180,6 +182,7 @@ svg text { font: 11px -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; }
     <a data-v="console"><svg viewBox="0 0 16 16"><rect x="1" y="2" width="14" height="12" rx="1.5"/><path d="M4 6l2.5 2L4 10M8 11h4"/></svg><span>Console</span></a>
   </nav>
   <div id="center">
+    <div id="recbar" title="긴 기록 전체: 클릭하면 그 시점의 구간(2분)을 불러옴"><canvas id="cRec"></canvas></div>
     <div id="overview"><canvas id="cOv"></canvas></div>
     <section class="view on" id="v-trace">
       <div class="vbar"><b>Trace View</b>
@@ -337,6 +340,8 @@ const EN = {
   "응답 최대 ms": "resp max ms", "깨어남 지연 평균 ms": "wake-up avg ms", "깨어남 지연 최대 ms": "wake-up max ms",
   "힙 최대 B": "heap peak B", "초당 횟수": "per s", "처리 평균 µs": "handler avg µs", "처리 최대 µs": "handler max µs",
   "초당 보냄·줌": "sent/given per s", "초당 받음·가져감": "received/taken per s",
+  "긴 기록 전체: 클릭하면 그 시점의 구간(2분)을 불러옴": "The whole of a long recording: a click loads the 2 minutes around that time",
+  "기록 전체 {0} · 클릭하면 그 구간을 불러옴": "Whole recording {0} · click to load that part",
   "기록 열기": "Open recording", "기록 파일을 닫고 보드의 실시간 화면으로": "Close the recording, back to the live board", "실시간으로": "Back to live",
   "Perfetto 형식으로 내보내기": "Export in Perfetto format", "내보내기": "Export", "오른쪽 패널": "Side panel", "밝게/어둡게": "Light/dark",
   "추적": "Trace", "그래프": "Graphs", "관계와 통계": "Relations and statistics", "보드": "Board",
@@ -637,8 +642,9 @@ function apply(d, full) {
     const file = D.source.startsWith("file:");
     $("bBackLive").style.display = file ? "" : "none";
     trigSeen = file ? new Set() : null; // a file's trigger hits become bookmarks
-    if (file) { live = false; setLive(); win.t0 = 0; win.t1 = Math.max(D.now, 1e-3); }
+    if (file) { live = false; setLive(); win.t0 = Math.max(0, D.now - KEEP); win.t1 = Math.max(D.now, 1e-3); }
     else { live = true; setLive(); }
+    recInfo();
   }
   if (live) { win.t1 = Math.max(D.now, span); win.t0 = win.t1 - span; }
   // paused on the past: new data does not change the trace picture (redrawing a huge
@@ -1048,6 +1054,50 @@ function drawOverview() {
   g.strokeStyle = css("--sel"); g.strokeRect(a + .5, 2.5, b - a - 1, h - 5);
   drawOverview.map = px => tMin + (px - 10) / (w - 20) * (tMax - tMin);
 }
+
+// a long recording (longer than KEEP): the whole of it above the overview, the
+// window loaded marked; a click loads the window around that time (the tool reads the file)
+let REC = null, recAsks = 0;
+async function recInfo(again) {
+  if (!again) recAsks = 0;
+  REC = await fetch("/recinfo").then(x => x.json()).catch(() => null);
+  $("recbar").style.display = REC && REC.long ? "block" : "none";
+  drawRec();
+  // --replay indexes its file alongside: ask again for a while until it is known
+  if (!(REC && REC.long) && ++recAsks < 40) setTimeout(() => recInfo(true), 3000);
+}
+function drawRec() {
+  if (!REC || !REC.long) return;
+  const { g, w, h } = fit($("cRec"));
+  g.clearRect(0, 0, w, h);
+  const dur = Math.max(REC.duration, 1e-3), X = t => 10 + t / dur * (w - 20), ov = REC.overview;
+  g.fillStyle = css("--accent"); g.globalAlpha = .35;
+  const per = Math.max(1, Math.ceil(ov.length / Math.max(1, w - 20)));   // seconds per pixel column
+  const top = Math.max(1, ...ov);                                          // scaled to the busiest second
+  for (let i = 0; i < ov.length; i += per) {
+    let v = 0; for (let k = i; k < Math.min(ov.length, i + per); k++) v = Math.max(v, ov[k]);
+    const y = Math.max(1, v / top * (h - 15));
+    g.fillRect(X(i), h - 2 - y, Math.max(1, X(i + per) - X(i)), y);
+  }
+  g.globalAlpha = 1;
+  if (REC.window) {
+    const a = X(REC.window[0]), b = Math.max(X(REC.window[1]), a + 2);
+    g.strokeStyle = css("--sel"); g.lineWidth = 1.5; g.strokeRect(a + .5, 1.5, b - a - 1, h - 3); g.lineWidth = 1;
+  }
+  g.fillStyle = css("--muted"); g.font = "10.5px sans-serif"; g.textAlign = "left";
+  g.fillText(T("기록 전체 {0} · 클릭하면 그 구간을 불러옴", fmtT(dur)), 10, 11);
+  drawRec.map = px => Math.min(dur, Math.max(0, (px - 10) / (w - 20) * dur));
+}
+$("cRec").onclick = async ev => {
+  if (!drawRec.map) return;
+  const r = $("cRec").getBoundingClientRect(), t = drawRec.map(ev.clientX - r.left);
+  $("stxt").textContent = T("기록 읽는 중…");
+  const res = await fetch("/recwindow?t=" + t.toFixed(3), { method: "POST" }).then(x => x.json()).catch(() => ({ ok: false }));
+  if (!res.ok) return;
+  REC.window = res.window; drawRec();
+  live = false; setLive(); win.t0 = res.window[0]; win.t1 = res.window[1]; dirty(true);
+};
+window.addEventListener("resize", () => drawRec());
 
 // ------------------------------------------------------------------ CPU load graph
 function drawLoad() {
@@ -1903,6 +1953,7 @@ try { const v = localStorage.getItem("gzscope.view"); if (v && $("v-" + v)) setV
 showSel(`<span class="k">${T("Trace View에서 실행 구간이나 이벤트를 클릭하세요.")}</span>`);
 loadPrefs();
 connect();
+recInfo();                              // a long recording (--replay): its strip
 requestAnimationFrame(frame);
 </script>
 </body>

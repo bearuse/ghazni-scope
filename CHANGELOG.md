@@ -1,5 +1,17 @@
 # 변경 이력
 
+## 0.13.0
+
+**긴 기록** (매뉴얼 8.4절)
+- 받은 바이트(`기록 저장`)를 메모리 대신 임시 파일에: 256 MB 한도 → 8 GB, 도구의 메모리가 늘지 않음. 내려받기도 조각조각
+- 2분보다 긴 기록을 열면(`기록 열기`, `--replay`) 탐색 막대 위에 기록 전체 막대(초마다 CPU, 불러온 구간). 클릭하면 그 시점 앞뒤 약 2분을 불러옴, 시각은 기록 처음부터
+- `ghazni_scope/recfile.py`: 파일을 한 번 훑어 길이·CPU 개요·읽기 시작할 곳(프레임 끝, 5초마다)을 만들고, 원하는 구간만 읽음. 올린 파일도 디스크에. `--replay`는 따로 돌며 목차를 만듦
+- 서버: `GET /recinfo`, `POST /recwindow?t=…`
+- 시험: 10분짜리 기록(`tests/make_long_recording.py`)으로 목차·구간·HTTP, 화면 시험에 막대 클릭. 스크린샷 `20-long-recording.png`
+
+**고친 것**
+- Compare의 "지금 화면"이 실시간 모델을 잠그지 않고 읽어, 가끔 "deque mutated during iteration"으로 응답이 비던 것
+
 ## 0.12.2
 
 **릴리스 자동화** ([docs/RELEASE.md](docs/RELEASE.md))
