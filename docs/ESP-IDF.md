@@ -76,6 +76,8 @@ make CHIP=esp32c3 run
 
 Docker만 있으면 됩니다(이미지 약 3 GB를 처음에 받음). QEMU는 ESP-IDF에 들어 있는 Espressif판을 씁니다(`examples/esp-idf/qemu.sh esp32` 또는 `qemu.sh esp32c3`: ESP32는 `qemu-system-xtensa`, C3는 `qemu-system-riscv32`).
 
+> **C3의 QEMU 시계**: C3 모델은 실행한 명령 수로 시간을 셉니다(`-icount`, 없으면 제대로 돌지 않음). `qemu.sh`는 여기에 `sleep=off`를 줍니다. 그러면 게스트가 쉬는 동안 PC의 시계를 기다리지 않고 다음 타이머로 바로 건너뛰어서, **PC가 빠르든 느리든 게스트 안의 시간 흐름이 똑같습니다**. 대신 게스트 시간이 실제 시간보다 빨리 갈 수 있습니다(이 PC에서 약 4배). 화면의 시각은 게스트의 시각이라 숫자가 틀리지는 않습니다. 처음에는 `sleep=off` 없이 했더니 느린 CI 서버에서 시간이 뒤틀려 시험이 실패했습니다.
+
 칩마다 빌드 폴더와 설정이 따로입니다: `build-esp32/`, `build-esp32c3/`(각자의 `sdkconfig`가 그 안에). 그래서 두 칩을 번갈아 빌드해도 서로 지우지 않습니다. 설정은 `sdkconfig.defaults`를 같이 쓰고, 한 칩에만 줄 것이 생기면 `sdkconfig.defaults.esp32c3`처럼 칩 이름을 붙인 파일에 넣으면 ESP-IDF가 그 칩에서만 더 읽습니다.
 
 예제에서 `low`·`mid`·`high`를 CPU 1에 묶는 것은 CPU가 2개일 때뿐입니다. C3에서는 모두 하나뿐인 CPU에서 돕니다.

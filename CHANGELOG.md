@@ -7,6 +7,8 @@
 - 예제는 칩마다 빌드 폴더와 sdkconfig가 따로(`build-esp32/`, `build-esp32c3/`). 예전 `build/`, `sdkconfig`는 쓰지 않음
 - 데모는 CPU가 2개일 때만 `low`·`mid`·`high`를 CPU 1에 묶음
 - 시험 `tests/run_freertos.py esp32c3`(15가지 + CPU 1개) 와 CI 작업
+- C3의 QEMU는 `-icount shift=3,sleep=off`: 게스트 시간이 PC 속도와 무관(`sleep=on`이면 느린 CI 서버에서 시간이 뒤틀려 큐 깨우기·인터럽트 확인이 실패했음)
+- 시험: 통신 흐름 확인이 실패하면 네 횟수, 태스크별 CPU, consumer가 막힌 이유를 보여 줌
 
 ## 0.6.0
 

@@ -13,6 +13,10 @@ esac
 Q=$(command -v qemu-system-$ARCH || ls -d /opt/esp/tools/qemu-$ARCH/*/qemu/bin/qemu-system-$ARCH 2>/dev/null | head -1)
 [ -x "$Q" ] || { echo "qemu-system-$ARCH not found: python \$IDF_PATH/tools/idf_tools.py install qemu-$ARCH" >&2; exit 1; }
 EXTRA=()
-[ $CHIP = esp32c3 ] && EXTRA=(-icount 3)        # the C3 model keeps time by instructions
+# the C3 model keeps time by counting instructions (-icount; it misbehaves
+# without). sleep=off: when the guest is idle its clock jumps to the next
+# timer instead of waiting for the host's, so the guest's timing is the same
+# on a fast or a slow host (with sleep=on it depended on the host's speed)
+[ $CHIP = esp32c3 ] && EXTRA=(-icount shift=3,sleep=off)
 exec "$Q" -M $CHIP -m 4M -display none -monitor none -serial file:/dev/stdout "${EXTRA[@]}" \
     -drive file=build-$CHIP/flash.bin,if=mtd,format=raw -nic none
