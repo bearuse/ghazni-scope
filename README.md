@@ -89,6 +89,7 @@ make demo-m3
 | Communication Flow, Dependency Graph | 누가 어느 큐·세마포어에 보내고 누가 받아 깨어났는지 |
 | Object History | 객체 하나에 일어난 일을 시간순으로 |
 | Statistics Report | 태스크별 실행·응답 시간, CPU %, 스택 사용량, 인터럽트 처리 시간, Scope 자체 부하 |
+| Compare | 두 기록(또는 지금 화면)을 태스크·인터럽트·객체별 숫자로 나란히, 나빠진 곳은 빨강 |
 
 화면마다 쓰는 법은 [docs/GUIDE.md](docs/GUIDE.md)에, 모든 화면의 캡처와 설명은 [screenshots/](screenshots/README.md)에 있습니다.
 

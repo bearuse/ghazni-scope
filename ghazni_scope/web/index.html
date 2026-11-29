@@ -102,6 +102,8 @@ aside h3 { margin: 0; padding: 8px 12px; font-size: 11px; text-transform: upperc
 #console { font: 11.5px/1.45 var(--mono); padding: 8px 10px; white-space: pre-wrap; }
 #cmd { font: 12px var(--mono); }
 .empty { color: var(--muted); padding: 30px; text-align: center; }
+#cmp2Tab td.worse { color: #d6336c; font-weight: 600; } #cmp2Tab td.better { color: #2b8a3e; font-weight: 600; }
+#cmp2Tab td, #cmp2Tab th { padding: 3px 8px; } #cmp2Tab tr.sec td { font-weight: 600; padding-top: 10px; border-bottom: 1px solid var(--line, #d3d9e2); }
 #statTab th { white-space: normal; vertical-align: bottom; line-height: 1.25; min-width: 50px; word-break: keep-all; }
 #statTab th, #statTab td { padding: 3px 6px; }
 table.compact th:not(:last-child), table.compact td:not(:last-child) { width: 1%; }
@@ -148,6 +150,7 @@ svg text { font: 11px -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; }
     <button id="bMark" title="북마크: 선택한 시각(없으면 보이는 구간 가운데)에 표시 (B)">★ 북마크</button>
     <a id="bSave" href="/recording"><button title="받은 스트림 그대로 저장 (--replay로도 열림)">기록 저장</button></a>
     <button id="bOpen" title="저장한 기록 파일을 열어 봄 (실시간 화면 대신)">기록 열기</button>
+    <button id="bSnap" title="디버거(GDB 서버)로 보드를 잠깐 멈추고 기록기에 남은 마지막 이벤트를 읽어 봄 (멈춘 보드, UART 없는 보드)">스냅숏</button>
     <button id="bBackLive" title="기록 파일을 닫고 보드의 실시간 화면으로" style="display:none">실시간으로</button>
     <input type="file" id="fOpen" accept=".gzscope,.bin,.raw" style="display:none">
     <a id="bExport" href="/perfetto.json"><button title="Perfetto 형식으로 내보내기">내보내기</button></a>
@@ -172,6 +175,7 @@ svg text { font: 11px -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; }
     <a data-v="deps"><svg viewBox="0 0 16 16"><circle cx="3" cy="8" r="2"/><circle cx="13" cy="3" r="2"/><circle cx="13" cy="13" r="2"/><path d="M5 7l6-3M5 9l6 3"/></svg><span>Dependency Graph</span></a>
     <a data-v="obj"><svg viewBox="0 0 16 16"><ellipse cx="8" cy="8" rx="6" ry="4"/><path d="M8 4v8"/></svg><span>Object History</span></a>
     <a data-v="stats"><svg viewBox="0 0 16 16"><path d="M2 14V8M6 14V3M10 14V6M14 14V10"/></svg><span>Statistics Report</span></a>
+    <a data-v="cmp"><svg viewBox="0 0 16 16"><path d="M2 14V6M5 14V9M10 14V4M13 14V7"/><path d="M7.5 2v13" stroke-dasharray="1.5 1.5"/></svg><span>Compare</span></a>
     <div class="grp">보드</div>
     <a data-v="console"><svg viewBox="0 0 16 16"><rect x="1" y="2" width="14" height="12" rx="1.5"/><path d="M4 6l2.5 2L4 10M8 11h4"/></svg><span>Console</span></a>
   </nav>
@@ -253,6 +257,18 @@ svg text { font: 11px -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; }
         <div id="cmpBox" style="display:none"><div class="hint" id="cmpHead" style="padding:6px 10px"></div><table id="cmpTab" style="margin-bottom:14px"></table></div>
         <table id="statTab"></table><table id="isrTab" style="margin-top:14px"></table></div></div>
     </section>
+    <section class="view" id="v-cmp">
+      <div class="vbar"><b>Compare</b> <span>두 기록을 태스크·인터럽트·객체별로 나란히 (이름으로 짝지음). 횟수는 초당. 빨강 = 기준보다 더 나빠짐, 초록 = 그만큼 좋아짐</span>
+        <span>전: <button id="cmpBNow" title="지금 보고 있는 것(실시간 또는 연 기록)을 '전'으로">지금 화면</button><button id="cmpBFile">파일…</button></span>
+        <span>후: <button id="cmpANow" title="지금 보고 있는 것(실시간 또는 연 기록)을 '후'로">지금 화면</button><button id="cmpAFile">파일…</button></span>
+        <label title="최대 실행·응답·깨어남 시간, CPU %, 인터럽트 최대 처리 시간이 이만큼 넘게 늘면 빨강">기준 <input id="cmpMax" size="3" value="20"> %</label>
+        <label><input type="checkbox" id="cmpChanged"> 달라진 것만</label>
+        <button id="cmpClear">지우기</button>
+        <input type="file" id="cmpFile" accept=".gzscope,.bin,.raw" style="display:none">
+        <button class="csv" data-csv="cmp2Tab">CSV</button></div>
+      <div class="vbody"><div class="scroll"><div id="cmp2Head" class="hint" style="padding:6px 10px"></div>
+        <table id="cmp2Tab"></table></div></div>
+    </section>
     <section class="view" id="v-console">
       <div class="vbar"><b>Console</b>
         <input id="cmd" placeholder="타깃으로 보낼 글" size="42">
@@ -302,6 +318,25 @@ const EN = {
   "북마크: 선택한 시각(없으면 보이는 구간 가운데)에 표시 (B)": "Bookmark the selected time (else the middle of the view) (B)",
   "★ 북마크": "★ Bookmark", "받은 스트림 그대로 저장 (--replay로도 열림)": "Save the stream as received (also opens with --replay)",
   "기록 저장": "Save recording", "저장한 기록 파일을 열어 봄 (실시간 화면 대신)": "Open a saved recording (instead of the live view)",
+  "두 기록을 태스크·인터럽트·객체별로 나란히 (이름으로 짝지음). 횟수는 초당. 빨강 = 기준보다 더 나빠짐, 초록 = 그만큼 좋아짐":
+    "Two recordings side by side, per task, interrupt and object (matched by name). Counts per second. Red = worse by more than the limit, green = better by as much",
+  "전:": "Before:", "후:": "After:", "지금 화면": "What's shown", "파일…": "File…", "기준": "Limit", "달라진 것만": "Changed only",
+  "지금 보고 있는 것(실시간 또는 연 기록)을 '전'으로": "What the page shows now (live or an opened recording) as 'before'",
+  "지금 보고 있는 것(실시간 또는 연 기록)을 '후'로": "What the page shows now (live or an opened recording) as 'after'",
+  "최대 실행·응답·깨어남 시간, CPU %, 인터럽트 최대 처리 시간이 이만큼 넘게 늘면 빨강":
+    "Red when a task's worst execution, response or wake-up time, its CPU % or an interrupt's worst handling time grew by more than this",
+  "디버거(GDB 서버)로 보드를 잠깐 멈추고 기록기에 남은 마지막 이벤트를 읽어 봄 (멈춘 보드, UART 없는 보드)":
+    "Stop the board briefly through a debugger (GDB server) and read the recorder's last events (a crashed board, a board without UART)",
+  "스냅숏": "Snapshot", "GDB 서버 (호스트:포트)": "GDB server (host:port)", "보드에서 도는 ELF 파일의 경로 (이 PC에서)": "Path of the ELF running on the board (on this PC)",
+  "스냅숏을 읽을 수 없습니다: ": "Cannot take the snapshot: ", "스냅숏 읽는 중…": "Reading the snapshot…",
+  "전과 후를 고르세요: 지금 화면, 또는 기록 파일": "Pick before and after: what's shown now, or a recording file",
+  "이 기록 보기": "Show this one", "비교할 수 없습니다: ": "Cannot compare: ", "나빠진 곳 {0}개": "{0} worse", "나빠진 곳 없음": "nothing worse",
+  "대상": "What", "항목": "Measure", "변화": "Change", "전에만": "only before", "후에만": "only after",
+  "태스크": "task", "객체": "object", "새로 생김": "new",
+  "초당 실행": "runs/s", "실행 평균 ms": "exec avg ms", "실행 최대 ms": "exec max ms", "응답 평균 ms": "resp avg ms",
+  "응답 최대 ms": "resp max ms", "깨어남 지연 평균 ms": "wake-up avg ms", "깨어남 지연 최대 ms": "wake-up max ms",
+  "힙 최대 B": "heap peak B", "초당 횟수": "per s", "처리 평균 µs": "handler avg µs", "처리 최대 µs": "handler max µs",
+  "초당 보냄·줌": "sent/given per s", "초당 받음·가져감": "received/taken per s",
   "기록 열기": "Open recording", "기록 파일을 닫고 보드의 실시간 화면으로": "Close the recording, back to the live board", "실시간으로": "Back to live",
   "Perfetto 형식으로 내보내기": "Export in Perfetto format", "내보내기": "Export", "오른쪽 패널": "Side panel", "밝게/어둡게": "Light/dark",
   "추적": "Trace", "그래프": "Graphs", "관계와 통계": "Relations and statistics", "보드": "Board",
@@ -1502,6 +1537,7 @@ function frame() {
     else if (view === "log") buildLog();
     else if (view === "obj") drawObj();
     else if (view === "stats") drawStats();
+    else if (view === "cmp") { if (!cmpData) cmpLoad(); }
     else if (view === "console") drawConsole();
   }
   requestAnimationFrame(frame);
@@ -1781,6 +1817,73 @@ $("fOpen").onchange = async () => {
   $("fOpen").value = "";
 };
 $("bBackLive").onclick = () => fetch("/live", { method: "POST" });
+// a snapshot through a GDB server (the tool reads the board's RAM): shown like an opened recording
+$("bSnap").onclick = async () => {
+  let last = {};
+  try { last = JSON.parse(localStorage.getItem("gzscope.snap") || "{}"); } catch (e) {}
+  const gdb = prompt(T("GDB 서버 (호스트:포트)"), last.gdb || "localhost:3333"); if (!gdb) return;
+  const elf = prompt(T("보드에서 도는 ELF 파일의 경로 (이 PC에서)"), last.elf || ""); if (elf === null) return;
+  try { localStorage.setItem("gzscope.snap", JSON.stringify({ gdb, elf })); } catch (e) {}
+  $("stxt").textContent = T("스냅숏 읽는 중…");
+  const r = await fetch("/snapshot-gdb", { method: "POST", body: JSON.stringify({ gdb, elf }) })
+    .then(x => x.json()).catch(() => ({ ok: false, error: T("연결 안 됨") }));
+  if (!r.ok) alert(T("스냅숏을 읽을 수 없습니다: ") + serverMsg(r.error));
+};
+// Compare: two recordings (or what's shown now) side by side; the tool computes, the page draws
+const CMP_MET = {
+  cpu_pct: ["CPU %", "CPU %"], runs_per_s: ["초당 실행"], exec_avg_ms: ["실행 평균 ms"], exec_max_ms: ["실행 최대 ms"],
+  resp_avg_ms: ["응답 평균 ms"], resp_max_ms: ["응답 최대 ms"], lat_avg_ms: ["깨어남 지연 평균 ms"], lat_max_ms: ["깨어남 지연 최대 ms"],
+  heap_peak: ["힙 최대 B"], per_s: ["초당 횟수"], isr_avg_us: ["처리 평균 µs"], isr_max_us: ["처리 최대 µs"],
+  signals_per_s: ["초당 보냄·줌"], takes_per_s: ["초당 받음·가져감"],
+};
+const CMP_SEC = { task: "태스크", isr: "인터럽트", object: "객체" };
+const CMP_WATCH = new Set(["resp_max_ms", "exec_max_ms", "lat_max_ms", "cpu_pct", "isr_max_us"]);
+let cmpData = null, cmpSide = null;
+async function cmpLoad() {
+  cmpData = await fetch("/compare?max=" + encodeURIComponent($("cmpMax").value)).then(x => x.json()).catch(() => null);
+  drawCmp2();
+}
+async function cmpSet(side, file) {
+  const url = "/compare?side=" + side + (file ? "" : "&current=1");
+  const r = await fetch(url, file ? { method: "POST", body: file, headers: { "X-File-Name": encodeURIComponent(file.name) } }
+                                  : { method: "POST" }).then(x => x.json()).catch(() => ({ ok: false, error: T("연결 안 됨") }));
+  if (!r.ok) alert(T("비교할 수 없습니다: ") + serverMsg(r.error));
+  cmpLoad();
+}
+$("cmpBNow").onclick = () => cmpSet("before");
+$("cmpANow").onclick = () => cmpSet("after");
+$("cmpBFile").onclick = () => { cmpSide = "before"; $("cmpFile").click(); };
+$("cmpAFile").onclick = () => { cmpSide = "after"; $("cmpFile").click(); };
+$("cmpFile").onchange = () => { const f = $("cmpFile").files[0]; if (f) cmpSet(cmpSide, f); $("cmpFile").value = ""; };
+$("cmpMax").onchange = cmpLoad;
+$("cmpChanged").onchange = drawCmp2;
+$("cmpClear").onclick = () => fetch("/compare/clear", { method: "POST" }).then(cmpLoad);
+$("cmp2Head").onclick = ev => { const b = ev.target.closest("[data-show]"); if (b) fetch("/compare/show?side=" + b.dataset.show, { method: "POST" }); };
+function drawCmp2() {
+  const d = cmpData, head = $("cmp2Head"), tab = $("cmp2Tab");
+  const side = (k, label) => d && d[k] ? `<b>${label}</b> ${esc(d[k].name)} (${fmtD(d[k].duration)}, ${d[k].events}) <button data-show="${k}">${T("이 기록 보기")}</button>` : `<b>${label}</b> –`;
+  head.innerHTML = side("before", T("전:")) + " &nbsp; " + side("after", T("후:")) +
+    (d && d.before && d.after ? " &nbsp; " + (d.worse.length ? `<b style="color:#d6336c">${T("나빠진 곳 {0}개", d.worse.length)}</b>` : T("나빠진 곳 없음"))
+                              : "<br>" + T("전과 후를 고르세요: 지금 화면, 또는 기록 파일"));
+  if (!d || !d.rows.length) { tab.innerHTML = ""; return; }
+  const lim = parseFloat($("cmpMax").value), only = $("cmpChanged").checked;
+  const num = v => v === null || v === undefined ? "–" : Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(3);
+  let html = `<tr><th class="l">${T("대상")}</th><th class="l">${T("항목")}</th><th>${T("전:").replace(":", "")}</th><th>${T("후:").replace(":", "")}</th><th>${T("변화")}</th></tr>`, last = "";
+  for (const [sec, name, met, a, b, ch, worse] of d.rows) {
+    if (a === null && b === null && met.startsWith("only")) {
+      html += `<tr><td class="l">${T(CMP_SEC[sec])} ${esc(name)}</td><td class="l" colspan="4">${T(met === "only in before" ? "전에만" : "후에만")}</td></tr>`;
+      continue;
+    }
+    if (only && ch !== null && Math.abs(ch) < 5) continue;
+    const better = CMP_WATCH.has(met) && ch !== null && isFinite(lim) && ch < -lim;
+    const key = sec + "\u0000" + name;
+    if (key !== last) { html += `<tr class="sec"><td class="l" colspan="5">${T(CMP_SEC[sec])} ${esc(name)}</td></tr>`; last = key; }
+    const label = CMP_MET[met] ? (CMP_MET[met][1] || T(CMP_MET[met][0])) : met;
+    const chs = ch === null ? (b && !a ? T("새로 생김") : "") : Math.abs(ch) < 0.5 ? "" : (ch > 0 ? "+" : "") + ch.toFixed(0) + " %";
+    html += `<tr><td></td><td class="l">${label}</td><td>${num(a)}</td><td>${num(b)}</td><td class="${worse ? "worse" : better ? "better" : ""}">${chs}</td></tr>`;
+  }
+  tab.innerHTML = html;
+}
 // console
 function sendCmd() { const v = $("cmd").value.trim(); if (!v) return; fetch("/cmd", { method: "POST", body: v }); $("cmd").value = ""; }
 $("bSend").onclick = sendCmd;

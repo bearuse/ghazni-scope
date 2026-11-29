@@ -324,6 +324,7 @@ class Handler(BaseHTTPRequestHandler):
     model = link = live = capture = None
     gen = 0                             # changes when the view switches between live and a file
     source = "live"
+    cmp = {}                            # the Compare view: side -> {"name", "metrics", "model"}
 
     def log_message(self, *a):
         pass
@@ -342,6 +343,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, "text/html; charset=utf-8", f.read())
         elif self.path == "/snapshot":
             self._send(200, "application/json", json.dumps(self.model.snapshot()).encode())
+        elif self.path.startswith("/compare"):      # the Compare view's table
+            from .compare import compare
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                lim = float(q.get("max", [""])[0].rstrip("% ")) if q.get("max", [""])[0].strip() else None
+            except ValueError:
+                lim = None
+            a, b = Handler.cmp.get("before"), Handler.cmp.get("after")
+            out = {"before": a and {"name": a["name"], "duration": a["metrics"]["duration_s"], "events": a["metrics"]["events"]},
+                   "after": b and {"name": b["name"], "duration": b["metrics"]["duration_s"], "events": b["metrics"]["events"]},
+                   "rows": [], "worse": []}
+            if a and b:
+                rows, out["worse"] = compare(a["metrics"], b["metrics"], lim)
+                finite = lambda v: None if v is None or v != v or v in (float("inf"), float("-inf")) else v
+                out["rows"] = [[r[0], r[1], r[2], finite(r[3]), finite(r[4]), finite(r[5]), r[6]] for r in rows]
+            self._send(200, "application/json", json.dumps(out).encode())
         elif self.path == "/perfetto.json":
             body = json.dumps(self.model.perfetto()).encode()
             self.send_response(200)
@@ -416,6 +433,51 @@ class Handler(BaseHTTPRequestHandler):
                 return
             Handler.model, Handler.source, Handler.gen = m, "file:" + name, Handler.gen + 1
             self._send(200, "application/json", json.dumps({"ok": True, "events": m.events_total, "seconds": round(m.now, 3)}).encode())
+        elif self.path.startswith("/compare"):      # the Compare view: set a side, show one, clear
+            from .compare import metrics
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            side = q.get("side", [""])[0]
+            n = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(n) if n else b""
+            act = urllib.parse.urlparse(self.path).path
+            if act == "/compare/clear":
+                Handler.cmp = {}
+            elif side not in ("before", "after"):
+                self._send(400, "application/json", b'{"ok": false, "error": "side: before or after"}')
+                return
+            elif act == "/compare/show":                # look at that side in every view
+                c = Handler.cmp.get(side)
+                if not c:
+                    self._send(400, "application/json", b'{"ok": false, "error": "nothing there"}')
+                    return
+                live = c["model"] is Handler.live
+                Handler.model, Handler.source = c["model"], "live" if live else "file:" + c["name"]
+                Handler.gen += 1
+            elif q.get("current"):                      # what the page shows now (live or a file)
+                m = self.model
+                Handler.cmp[side] = {"name": "live" if m is Handler.live else Handler.source.split(":", 1)[-1],
+                                     "metrics": metrics(m), "model": m}
+            else:                                       # a recording file
+                name = urllib.parse.unquote(self.headers.get("X-File-Name", "recording"))
+                m = load_recording(body)
+                if not m.tasks:
+                    self._send(400, "application/json", json.dumps({"ok": False, "error": "not a Scope recording (no hello frame)"}).encode())
+                    return
+                Handler.cmp[side] = {"name": name, "metrics": metrics(m), "model": m}
+            self._send(200, "application/json", b'{"ok": true}')
+        elif self.path == "/snapshot-gdb":          # a board's last events through a GDB server
+            from .snapshot import from_gdb
+            n = int(self.headers.get("Content-Length", 0))
+            try:
+                req = json.loads(self.rfile.read(n) or b"{}")
+                data, info = from_gdb(req.get("gdb", ""), req.get("elf") or None,
+                                      int(req["addr"], 0) if req.get("addr") else None)
+            except (OSError, EOFError, ValueError, KeyError) as e:
+                self._send(400, "application/json", json.dumps({"ok": False, "error": str(e)}).encode())
+                return
+            m = load_recording(data, [t["text"] for t in Handler.live.triggers])
+            Handler.model, Handler.source, Handler.gen = m, "file:snapshot " + req.get("gdb", ""), Handler.gen + 1
+            self._send(200, "application/json", json.dumps({"ok": True, **info}).encode())
         elif self.path == "/live":
             Handler.model, Handler.source, Handler.gen = Handler.live, "live", Handler.gen + 1
             self._send(200, "application/json", b'{"ok": true}')
