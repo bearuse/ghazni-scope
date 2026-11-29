@@ -95,7 +95,9 @@ def verify(s, target):
           comm.get((names["producer"], "ntfn", obj["samples"]), 0) > 100
           and comm.get((obj["samples"], "ntw", names["consumer"]), 0) > 10
           and comm.get((1, "isig", obj["isr_sem"]), 0) > 20
-          and comm.get((obj["isr_sem"], "ntw", names["isr_handler"]), 0) > 20, s["comm"])
+          and comm.get((obj["isr_sem"], "ntw", names["isr_handler"]), 0) > 20,
+          [comm.get(k, 0) for k in ((names["producer"], "ntfn", obj["samples"]), (obj["samples"], "ntw", names["consumer"]),
+                                    (1, "isig", obj["isr_sem"]), (obj["isr_sem"], "ntw", names["isr_handler"]))])
     texts = [t[3] for t in s["texts"]]
     check(f"{target}: printf text, state machine, user values",
           any(t.startswith("sample ") and t.endswith(" processed") for t in texts)
