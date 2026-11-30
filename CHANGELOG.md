@@ -1,8 +1,33 @@
 # 변경 이력
 
-## 다음 버전
+## 0.15.0
 
-- 릴리스를 git 없이: GitHub의 Actions → release → Run workflow(`main`). 버전은 `__init__.py`의 것, 태그는 릴리스가 만듦([docs/RELEASE.md](docs/RELEASE.md))
+**RT-Thread 지원** ([docs/RTTHREAD.md](docs/RTTHREAD.md))
+- 기록기 `targets/rtthread`(C 파일 하나). RT-Thread의 훅만 씀(`RT_USING_HOOK`): 스케줄러, 인터럽트, IPC 객체(trytake·take·put), 스레드 재개, 타이머, 힙, 메모리 풀. RT-Thread는 고치지 않음
+- 무엇을 기다리나: 훅이 알려 주지 않으므로 스레드마다 마지막으로 가져가려 한 객체(또는 가득 찬 큐에 보내려 함)를 기억해, 멈춘 상태로 나갈 때 그것으로. 없으면 쉬기
+- 깨어남: RT-Thread의 resume 훅은 `rt_thread_resume()`에서만 불려서, 주기 때 그 객체를 기다리던 첫 스레드와 스레드의 자기 타이머가 끝날 때를 기록기가 스스로 기록
+- 메모리 풀은 남은 블록 수, 소프트·하드 타이머의 콜백, 스레드의 자기 타이머는 뺌. 우선순위 127 − p(스트림 OS 번호 4)
+- 예제 `examples/rtthread-mps2`(QEMU Cortex-M3, clang, 손으로 쓴 `rtconfig.h`). RT-Thread 커널은 `tools/get-rtthread.sh`가 v5.3.0의 필요한 부분만 받음(Apache-2.0, 저장소에 넣지 않음)
+- 시험 `tests/run_freertos.py rtthread`(18가지), CI. 스크린샷 `rtthread-trace.png`
+
+**폰·다른 PC에서 보기** (매뉴얼 4.3절)
+- `--bind 0.0.0.0`: 다른 기기에서도 화면을 열 수 있게. 그때는 토큰이 있어야 함(실행마다 새로, `--token`으로 정할 수 있음). 터미널에 토큰이 붙은 주소가 나오고, 브라우저가 처음 한 번 그것을 쿠키로 받음. 토큰 없는 요청은 403
+
+**실시간 화면이 빠뜨리던 이벤트**
+- 실시간 갱신을 시각으로 자르던 것을 도착 순서로: 목록마다 넣은 개수를 세고, 지난 갱신 뒤에 들어온 것을 정확히 보냄. CPU가 둘일 때 다른 CPU의 이벤트가 이미 보낸 것보다 늦게 도착하면 실시간 화면에서 빠지던 것을 고침(기록 파일에는 원래 있었음). 화면은 그런 항목을 시각 순서 자리에 넣음
+
+**망가진 프레임**
+- 시리얼에는 검사합이 없어 중간에 다른 바이트가 끼면 프레임이 망가져도 풀릴 수 있음(CI의 ESP32에서 "CPU 6" 이벤트로 한 번 봄). 있을 수 없는 CPU 번호나 모르는 이벤트 종류가 든 프레임은 통째로 버리고 셈(`damaged`: `--check` 요약, `--fail-on lost`)
+
+**ThreadX**
+- 응용 타이머의 만료와 콜백 구간(타이머를 만들 때 기록기가 콜백 앞에 끼어듦), 블록 풀(남은 블록 수, 기다림). 시험 21가지
+
+**Zephyr**
+- 모든 힙(시스템 힙과 `k_heap_*`로 따로 만든 힙), `k_mem_slab`(남은 블록 수), `k_pipe`(안에 있는 바이트 수, 기록기가 셈)
+- Zephyr v4.5 지원: 바뀐 훅 이름(`sleep_ticks`), 힙의 경로, 새 파이프 API(`k_pipe_write`/`read`). 예제는 Zephyr 트리를 보고 설정을 고름(`examples/zephyr/conf/`). CI가 native_sim을 v4.0과 v4.5에서 돌림
+
+**릴리스**
+- git 없이: GitHub의 Actions → release → Run workflow(`main`). 버전은 `__init__.py`의 것, 태그는 릴리스가 만듦([docs/RELEASE.md](docs/RELEASE.md))
 
 ## 0.14.1
 

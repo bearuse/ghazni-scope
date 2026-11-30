@@ -65,6 +65,7 @@ It answers questions like these:
 | ESP32 (two CPUs), ESP32-C3 (RISC-V, one CPU): ESP-IDF 5.x | the component `targets/esp-idf/ghazni_scope` | UART | [ESP-IDF.md](ESP-IDF.md) |
 | Zephyr (v4.0) | the module `targets/zephyr` | the console UART | [ZEPHYR.md](ZEPHYR.md) |
 | Eclipse ThreadX (6.5, Cortex-M) | `targets/threadx` (one C file; ThreadX itself unchanged) | UART, or any other way to send bytes | [THREADX.md](THREADX.md) (Korean) |
+| RT-Thread (5.3, Cortex-M) | `targets/rtthread` (one C file; RT-Thread's hooks) | UART, or any other way to send bytes | [RTTHREAD.md](RTTHREAD.md) (Korean) |
 | Ghazni | built into the kernel | UART, UDP (network) | `docs/SCOPE.md` in the Ghazni repository |
 | any other RTOS | send the stream format | | [PROTOCOL.md](PROTOCOL.md) |
 
@@ -173,6 +174,7 @@ How to read this scene in detail: [7.1](#71-a-high-priority-task-is-late-priorit
 | `make -C examples/zephyr run` | Zephyr as a Linux program (native_sim) | a Zephyr tree (`ZEPHYR_BASE`), gcc, ninja |
 | `make -C examples/zephyr BOARD=qemu_cortex_m3 ZMODS=~/cmsis run` | Zephyr on Cortex-M3 (QEMU) | the above, the Zephyr SDK's ARM toolchain, the cmsis module ([ZEPHYR.md](ZEPHYR.md) section 2) |
 | `make -C examples/threadx-mps2 run` | ThreadX on Cortex-M3 (QEMU's ARM MPS2 board) | clang, lld, qemu-system-arm, `git submodule update --init third_party/threadx` |
+| `make -C examples/rtthread-mps2 run` | RT-Thread on Cortex-M3 (QEMU's ARM MPS2 board) | clang, lld, qemu-system-arm, `tools/get-rtthread.sh` (fetches RT-Thread's kernel) |
 
 ---
 
@@ -233,6 +235,10 @@ Add the module (`targets/zephyr` in `ZEPHYR_EXTRA_MODULES`) and to `prj.conf` `C
 
 Add one C file (`targets/threadx/scope_threadx.c`) to the build, pass three compiler options (`-DTX_INCLUDE_USER_DEFINE_FILE -DTX_ENABLE_EVENT_TRACE -DTX_ENABLE_EXECUTION_CHANGE_NOTIFY`, to the assembly files too), put `#include "scope_threadx.h"` at the end of `tx_user.h` and call `scope_init()` first thing in `tx_application_define`. ThreadX's sources stay as they are. Threads and objects keep the names given to ThreadX when they were created; priorities are shown as ThreadX's own (0 is the most urgent). Interrupt handlers call `_tx_execution_isr_enter()` / `_tx_execution_isr_exit()` first and last. See [THREADX.md](THREADX.md).
 
+### 4.2-3 RT-Thread
+
+Add one C file (`targets/rtthread/scope_rtthread.c`) to the build, turn on `RT_USING_HOOK` and `RT_HOOK_USING_FUNC_PTR` in `rtconfig.h` and call `scope_init()` first thing in `main()`. The recorder sets RT-Thread's hooks itself (scheduler, interrupts, IPC objects, timers, heap, memory pools). Threads and objects keep the names given to RT-Thread; priorities are shown as RT-Thread's own (0 is the most urgent). If another tool (SystemView, ...) uses the same hooks, only one of the two works. See [RTTHREAD.md](RTTHREAD.md).
+
 ### 4.3 Receiving on the PC
 
 | Where the target sends the bytes | Command |
@@ -246,6 +252,15 @@ Add one C file (`targets/threadx/scope_threadx.c`) to the build, pass three comp
 | a saved recording | `ghazni-scope --replay file` |
 
 Then open <http://localhost:8800> in a browser. Another port: `--port 8900`.
+
+**From a phone or another PC**: by default the tool serves the page to this computer only (127.0.0.1). To view it from other devices too, give `--bind 0.0.0.0`:
+
+```sh
+ghazni-scope --serial /dev/ttyUSB0 --bind 0.0.0.0
+#  ghazni scope: open http://192.168.0.12:8800/?token=Xb3…
+```
+
+Open the printed address, **token included**, in the other device's browser. The first visit turns the token into a cookie and drops it from the address bar; any request without it is refused (403). A new token is made at every start; `--token mytoken` keeps one. Whoever has the address sees the target and can type to its console: treat it like a password. The page's data is compressed, so Wi-Fi is fine (about 190 KB/s at 9,000 events a second).
 
 > **Can the UART carry printf too?** Yes. Frames are wrapped in `0x01 … 0x00`, so the tool tells them apart from console text, which shows in the Console view and in the terminal. But do not let another task's printf **cut into the middle of a frame**: share the UART with a mutex.
 
@@ -700,6 +715,8 @@ ghazni-scope [one link] [options ...]
 | Option | Meaning |
 |---|---|
 | `--port 8800` | the web page's port |
+| `--bind 0.0.0.0` | let other devices (a phone, another PC) open the page; default `127.0.0.1` (this computer only) |
+| `--token TEXT` | the key other devices need with `--bind` (default: a new one at every start) |
 | `--record file` | save the bytes received, as they are |
 | `--perfetto file.json` | save in Perfetto's format at the end |
 | `--trigger "condition"` | a trigger (as often as you like) |

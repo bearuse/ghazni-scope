@@ -10,6 +10,7 @@
 | **ESP32** (CPU 2개), **ESP32-C3** (RISC-V, CPU 1개): ESP-IDF 5.x | 컴포넌트 `targets/esp-idf/ghazni_scope` (프로젝트에 두 줄) | [docs/ESP-IDF.md](docs/ESP-IDF.md) |
 | **Zephyr** (v4.0) | 모듈 `targets/zephyr` (`prj.conf`에 세 줄) | [docs/ZEPHYR.md](docs/ZEPHYR.md) |
 | **Eclipse ThreadX** (6.5, Cortex-M) | `targets/threadx` (C 파일 하나, ThreadX는 그대로) | [docs/THREADX.md](docs/THREADX.md) |
+| **RT-Thread** (5.3, Cortex-M) | `targets/rtthread` (C 파일 하나, RT-Thread의 훅) | [docs/RTTHREAD.md](docs/RTTHREAD.md) |
 | **Ghazni** | Ghazni 커널에 내장 (tracer 태스크) | Ghazni 저장소의 `docs/SCOPE.md` |
 | 그 밖의 RTOS | 스트림 형식만 맞추면 됨 | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 
@@ -109,11 +110,13 @@ ghazni_scope/         PC 쪽 도구 = Python 패키지 (표준 라이브러리�
 include/              스트림 형식(scope_proto.h)과 인코더(scope_encode.h): RTOS와 무관, 헤더만
 targets/freertos/     FreeRTOS 기록기 (scope_freertos.c/.h, scope_port.h)
 targets/threadx/      ThreadX 기록기 (scope_threadx.c/.h, scope_port.h)
+targets/rtthread/     RT-Thread 기록기 (scope_rtthread.c/.h, scope_port.h)
 examples/
   common/             두 예제가 같이 쓰는 데모 태스크 (큐, mutex, 세마포어, 이벤트 그룹, 버퍼, 타이머, 태스크 알림, 인터럽트)
   freertos-posix/     FreeRTOS를 Linux 프로세스로 (POSIX 포트)
   freertos-mps2/      FreeRTOS를 Cortex-M3에서 (QEMU mps2-an385, UART 출력)
   threadx-mps2/       ThreadX를 Cortex-M3에서 (QEMU mps2-an385, UART 출력)
+  rtthread-mps2/      RT-Thread를 Cortex-M3에서 (QEMU mps2-an385, UART 출력; tools/get-rtthread.sh)
 tests/                시험 (make test)
 docs/                 문서
 third_party/          FreeRTOS-Kernel (서브모듈, V11.3.3, MIT), threadx (서브모듈, Eclipse ThreadX 6.5.2, MIT)
@@ -139,6 +142,7 @@ Ghazni Scope is a free (MIT) live trace viewer for RTOSes, similar in spirit to 
 - FreeRTOS V11: `targets/freertos` hooks FreeRTOS's trace macros (include `scope_freertos.h` at the end of `FreeRTOSConfig.h`, provide three port functions, call `scope_init()`). See `docs/FREERTOS.md`.
 - Zephyr v4.0: the module `targets/zephyr` (`ZEPHYR_EXTRA_MODULES`; `CONFIG_TRACING=y`, `CONFIG_TRACING_USER=y`, `CONFIG_GHAZNI_SCOPE=y`): thread switches with what a thread waits on (k_sem, k_mutex, k_msgq), priority inheritance, interrupts; priorities shown as Zephyr's own. Also the system heap, k_event and k_fifo, and snapshots (`--snapshot-gdb`, flight recorder with `CONFIG_GHAZNI_SCOPE_SNAPSHOT=y`). Tested on `native_sim` (`make -C examples/zephyr run` with `ZEPHYR_BASE` set; no cross toolchain) and on Cortex-M3 in QEMU (`BOARD=qemu_cortex_m3`, with the Zephyr SDK's ARM toolchain). See `docs/ZEPHYR.md`.
 - Eclipse ThreadX 6.5 (Cortex-M): one C file, `targets/threadx`, fed by ThreadX's own execution change notifications (`TX_ENABLE_EXECUTION_CHANGE_NOTIFY`: switches, interrupts) and trace points (`TX_ENABLE_EVENT_TRACE`: wake-ups, semaphores, mutexes, queues, event flags, the byte pool), with no change to ThreadX: what a thread waits on, priority inheritance, interrupts, the byte pool as the heap, snapshots and the flight recorder; priorities shown as ThreadX's own. Tested on Cortex-M3 in QEMU (`make -C examples/threadx-mps2 run`). See `docs/THREADX.md`.
+- RT-Thread 5.3 (Cortex-M): one C file, `targets/rtthread`, fed by RT-Thread's own hooks (`RT_USING_HOOK`: scheduler, interrupts, IPC objects, timers, heap, memory pools), with no change to RT-Thread: what a thread waits on (the last object it tried), priority inheritance, interrupts, soft timers, memory pools as counts, snapshots and the flight recorder. Tested on Cortex-M3 in QEMU (`tools/get-rtthread.sh`, then `make -C examples/rtthread-mps2 run`). See `docs/RTTHREAD.md`.
 - Ghazni: the kernel has the recorder built in.
 - Other RTOSes: implement the stream format in `docs/PROTOCOL.md` (`include/scope_encode.h` does the encoding).
 
@@ -176,4 +180,4 @@ In CI, `ghazni-scope ... --check 30 --fail-on "resp high >5ms" --fail-on lost --
 
 ## 라이선스
 
-MIT ([LICENSE](LICENSE)). FreeRTOS-Kernel과 Eclipse ThreadX도 MIT입니다.
+MIT ([LICENSE](LICENSE)). FreeRTOS-Kernel과 Eclipse ThreadX도 MIT입니다. RT-Thread(예제가 받아 쓰는 것, 저장소에는 없음)는 Apache-2.0입니다.

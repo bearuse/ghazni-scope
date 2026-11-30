@@ -63,6 +63,7 @@
 | ESP32 (CPU 2개), ESP32-C3 (RISC-V, CPU 1개): ESP-IDF 5.x | 컴포넌트 `targets/esp-idf/ghazni_scope` | UART | [ESP-IDF.md](ESP-IDF.md) |
 | Zephyr (v4.0) | 모듈 `targets/zephyr` | 콘솔 UART | [ZEPHYR.md](ZEPHYR.md) |
 | Eclipse ThreadX (6.5, Cortex-M) | `targets/threadx` (C 파일 하나, ThreadX는 고치지 않음) | UART, 그 밖에 바이트를 보낼 수 있는 아무 길 | [THREADX.md](THREADX.md) |
+| RT-Thread (5.3, Cortex-M) | `targets/rtthread` (C 파일 하나, RT-Thread의 훅을 씀) | UART, 그 밖에 바이트를 보낼 수 있는 아무 길 | [RTTHREAD.md](RTTHREAD.md) |
 | Ghazni | 커널에 내장 | UART, UDP(네트워크) | Ghazni 저장소의 `docs/SCOPE.md` |
 | 그 밖의 RTOS | 스트림 형식만 맞추면 됨 | | [PROTOCOL.md](PROTOCOL.md) |
 
@@ -170,6 +171,7 @@ make demo
 | `make -C examples/zephyr run` | Zephyr를 Linux 프로그램으로(native_sim) | Zephyr 소스(`ZEPHYR_BASE`), gcc, ninja |
 | `make -C examples/zephyr BOARD=qemu_cortex_m3 ZMODS=~/cmsis run` | Zephyr, Cortex-M3 (QEMU) | 위 + Zephyr SDK의 ARM 컴파일러, cmsis 모듈 ([ZEPHYR.md](ZEPHYR.md) 2절) |
 | `make -C examples/threadx-mps2 run` | ThreadX, Cortex-M3 (QEMU의 ARM MPS2 보드) | clang, lld, qemu-system-arm, `git submodule update --init third_party/threadx` |
+| `make -C examples/rtthread-mps2 run` | RT-Thread, Cortex-M3 (QEMU의 ARM MPS2 보드) | clang, lld, qemu-system-arm, `tools/get-rtthread.sh`(RT-Thread 커널을 받음) |
 
 ---
 
@@ -226,6 +228,10 @@ void USART2_IRQHandler(void)
 
 C 파일 하나(`targets/threadx/scope_threadx.c`)를 빌드에 넣고, 컴파일 옵션 세 개(`-DTX_INCLUDE_USER_DEFINE_FILE -DTX_ENABLE_EVENT_TRACE -DTX_ENABLE_EXECUTION_CHANGE_NOTIFY`, 어셈블리 파일에도)를 주고, `tx_user.h`의 맨 끝에 `#include "scope_threadx.h"`, `tx_application_define`의 맨 앞에 `scope_init()`을 부릅니다. ThreadX 소스는 고치지 않습니다. 스레드와 객체의 이름은 ThreadX에 만들 때 준 이름 그대로 나오고, 우선순위는 ThreadX의 숫자 그대로(0이 가장 급함)입니다. 인터럽트 처리기는 처음과 끝에 `_tx_execution_isr_enter()` / `_tx_execution_isr_exit()`를 부릅니다. [THREADX.md](THREADX.md)를 보세요.
 
+### 4.2-3 RT-Thread
+
+C 파일 하나(`targets/rtthread/scope_rtthread.c`)를 빌드에 넣고, `rtconfig.h`에 `RT_USING_HOOK`과 `RT_HOOK_USING_FUNC_PTR`을 켜고, `main()`의 맨 앞에서 `scope_init()`을 부릅니다. 기록기가 RT-Thread의 훅(스케줄러, 인터럽트, IPC 객체, 타이머, 힙, 메모리 풀)을 스스로 겁니다. 스레드와 객체의 이름은 RT-Thread에 만들 때 준 이름, 우선순위는 RT-Thread의 숫자(0이 가장 급함) 그대로입니다. 다른 도구(SystemView 등)가 같은 훅을 쓰면 둘 중 하나만 동작합니다. [RTTHREAD.md](RTTHREAD.md)를 보세요.
+
 ### 4.3 PC에서 받는 방법
 
 | 타깃이 바이트를 내보내는 곳 | 명령 |
@@ -239,6 +245,15 @@ C 파일 하나(`targets/threadx/scope_threadx.c`)를 빌드에 넣고, 컴파�
 | 저장한 기록 파일 | `ghazni-scope --replay 파일` |
 
 그다음 브라우저로 <http://localhost:8800>을 엽니다. 포트를 바꾸려면 `--port 8900`.
+
+**폰이나 다른 PC에서 보기**: 기본으로 도구는 이 컴퓨터에서만 화면을 엽니다(127.0.0.1). 다른 기기에서도 보려면 `--bind 0.0.0.0`을 줍니다.
+
+```sh
+ghazni-scope --serial /dev/ttyUSB0 --bind 0.0.0.0
+#  ghazni scope: open http://192.168.0.12:8800/?token=Xb3…
+```
+
+터미널에 나온 주소를 **토큰까지 그대로** 다른 기기의 브라우저에 엽니다. 처음 한 번 토큰을 확인하면 브라우저가 그것을 쿠키로 기억하고 주소창에서 토큰을 지웁니다. 토큰이 없는 요청은 모두 거절됩니다(403). 토큰은 실행할 때마다 새로 만들고, 같은 것을 계속 쓰려면 `--token 내토큰`. 이 주소를 아는 사람은 타깃을 보고 콘솔에 글도 보낼 수 있으니 비밀번호처럼 다루세요. 화면 데이터는 압축해서 보내므로 Wi-Fi로도 무리 없습니다(초당 이벤트 9,000개일 때 약 190 KB/s).
 
 > **UART를 printf와 같이 써도 되나요?** 됩니다. 프레임은 `0x01 … 0x00`으로 감싸여 있어 도구가 콘솔 글과 구분합니다. 콘솔 글은 Console 화면과 터미널에 나옵니다. 다만 다른 태스크의 printf가 **프레임 중간에 끼어들지 않게** UART를 mutex로 나눠 쓰세요.
 
@@ -693,6 +708,8 @@ ghazni-scope [연결 하나] [옵션 ...]
 | 옵션 | 뜻 |
 |---|---|
 | `--port 8800` | 웹 화면 포트 |
+| `--bind 0.0.0.0` | 다른 기기(폰, 다른 PC)에서도 화면을 열 수 있게. 기본은 `127.0.0.1`(이 컴퓨터만) |
+| `--token 문자열` | `--bind`로 열 때 다른 기기가 필요한 열쇠(기본: 실행할 때마다 새로 만듦) |
 | `--record 파일` | 받은 바이트를 그대로 저장 |
 | `--perfetto 파일.json` | 끝날 때 Perfetto 형식으로 저장 |
 | `--trigger "조건"` | 조건 트리거 (여러 번) |
