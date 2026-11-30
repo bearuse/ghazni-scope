@@ -17,6 +17,8 @@ ghazni-scope --check and check what the Scope saw.
                                     needs ZEPHYR_BASE (a Zephyr tree) and its Python packages
     tests/run_freertos.py zephyr-m3 the same on Cortex-M3 in QEMU: also ZEPHYR_SDK_INSTALL_DIR
                                     (the ARM toolchain) and ZMODS (the cmsis module)
+    tests/run_freertos.py zephyr-smp the same on two CPUs (qemu_x86_64, SMP): the SDK's x86_64
+                                    toolchain and qemu-system-x86_64
     tests/run_freertos.py threadx   ThreadX (examples/threadx-mps2) on Cortex-M3 in QEMU: the
                                     stream, a snapshot of a running board, a flight recorder after a crash
     tests/run_freertos.py rtthread  RT-Thread (examples/rtthread-mps2) on Cortex-M3 in QEMU, the same
@@ -466,7 +468,7 @@ def make(d, *args):
 
 
 targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "mps2-snapshot", "esp32", "esp32c3", "zephyr", "zephyr-m3",
-                           "threadx", "rtthread"]
+                           "zephyr-smp", "threadx", "rtthread"]
 if "posix" in targets:
     print("=== FreeRTOS on Linux (POSIX port) ===")
     if make("freertos-posix"):
@@ -704,6 +706,30 @@ for tag in ("zephyr", "zephyr-m3"):
                   {k: (v["cpu_ms"], v["max_run_ms"]) for k, v in tab.items()})
     else:
         check(f"{tag}: build", False)
+if "zephyr-smp" in targets:
+    print("=== Zephyr on two CPUs (QEMU qemu_x86_64, SMP) ===")
+    qx = os.environ.get("QEMU_X86", "qemu-system-x86_64")
+    if not (os.environ.get("ZEPHYR_BASE") and os.environ.get("ZEPHYR_SDK_INSTALL_DIR") and shutil.which(qx)
+            and shutil.which("cmake") and shutil.which("ninja")):
+        print("  [SKIP] needs ZEPHYR_BASE, ZEPHYR_SDK_INSTALL_DIR (the x86_64 toolchain), cmake, ninja, qemu-system-x86_64")
+        if sys.argv[1:]:
+            fails += 1
+    elif make("zephyr", "BOARD=qemu_x86_64", "build-qemu_x86_64/zephyr/zephyr-qemu-main.elf"):
+        z = os.path.join(ROOT, "examples", "zephyr", "build-qemu_x86_64", "zephyr")
+        s = scope(f"{qx} -m 32 -cpu qemu64,+x2apic,mmx,mmxext,sse,sse2 -machine q35 -no-reboot -nographic "
+                  f"-monitor none -serial stdio -smp cpus=2 -kernel {z}/zephyr-qemu-locore.elf "
+                  f"-device loader,file={z}/zephyr-qemu-main.elf", 6)
+        zephyr_verify(s, "zephyr-smp", 0, native=False)
+        if s:
+            names = {int(k): v["name"] for k, v in s["tasks"].items()}
+            on = {c: {names.get(x[1]) for x in s["segments"] if x[0] == c} - {None} for c in (0, 1)}
+            demo = {"producer", "consumer", "low", "mid", "high", "worker", "printer"}
+            check("zephyr-smp: two CPUs announced, the demo's threads run on both, nothing lost or damaged",
+                  s["ncpus"] == 2 and len(on[0] & demo) >= 4 and len(on[1] & demo) >= 4
+                  and s["counters"]["lost"] == 0 and s["counters"].get("damaged", 0) == 0,
+                  (s["ncpus"], {c: sorted(v) for c, v in on.items()}, s["counters"]))
+    else:
+        check("zephyr-smp: build", False)
 if "threadx" in targets:
     print("=== ThreadX on Cortex-M3 (QEMU mps2-an385) ===")
     if not shutil.which(QEMU) or not shutil.which("clang") or not shutil.which("ld.lld"):

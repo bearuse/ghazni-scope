@@ -94,8 +94,15 @@ static void put_raw(uint8_t c, uint64_t tick, uint8_t type, uint8_t a, uint8_t b
 	r_head++;
 }
 
+/* nothing is recorded until the system clock runs (scope_start): before
+   that the cycle counter may not be there to read (x86's HPET is mapped by
+   its driver, in PRE_KERNEL_2: reading it earlier faults) */
+static volatile bool ready;
+
 static void put(uint8_t type, uint8_t a, uint8_t b, uint32_t arg)
 {
+	if (!ready)
+		return;
 	k_spinlock_key_t key = k_spin_lock(&lock);
 	uint8_t c = CPU();
 	uint64_t now = now_cycles();
@@ -117,7 +124,7 @@ static uint8_t irq_depth[CONFIG_MP_MAX_NUM_CPUS];
 static void irq_mark(void)
 {
 	uint8_t c = CPU();
-	if (!k_is_in_isr() || irq_depth[c] || synth_open[c])
+	if (!ready || !k_is_in_isr() || irq_depth[c] || synth_open[c])
 		return;
 	k_spinlock_key_t key = k_spin_lock(&lock);
 	synth_irq[c] = irq_now();
@@ -144,7 +151,9 @@ static uint8_t tid(struct k_thread *t)
 {
 	if (!t)
 		return SCOPE_NONE;
-	if (z_is_idle_thread_object(t))
+	/* the CPUs' idle threads, by address: with SMP Zephyr marks them idle
+	   (base.is_idle) only after creating and naming them, which we see first */
+	if (t >= &z_idle_threads[0] && t < &z_idle_threads[CONFIG_MP_MAX_NUM_CPUS])
 		return SCOPE_IDLE;
 	if (t->base.thread_state & _THREAD_DUMMY)
 		return SCOPE_NONE;                  /* the kernel's stand-in before the first switch */
@@ -322,6 +331,8 @@ void scope_z_queue(const void *q, int is_put)
 
 static void heap_ev(int op, void *addr, size_t size)
 {
+	if (!ready)
+		return;
 	uint8_t who = me();
 	k_spinlock_key_t key = k_spin_lock(&lock);
 	uint8_t c = CPU();
@@ -335,16 +346,26 @@ static void heap_ev(int op, void *addr, size_t size)
    others from the k_heap ones. The system heap: weak, as it exists only with
    CONFIG_HEAP_MEM_POOL_SIZE > 0 */
 extern struct k_heap _system_heap __attribute__((weak));
-static void *last_alloc[CONFIG_MP_MAX_NUM_CPUS];   /* one call inside another: once */
+/* one call inside another (k_malloc -> k_aligned_alloc, k_heap_alloc ->
+   k_heap_aligned_alloc) reports one block twice: recorded once. Kept per
+   thread (it can be preempted between the two and go on on another CPU);
+   interrupts and threads not in the table share one per CPU */
+static void *last_alloc[MAX_T + CONFIG_MP_MAX_NUM_CPUS];
+
+static void **last_slot(void)
+{
+	uint8_t id = me();
+	return id < MAX_T ? &last_alloc[id] : &last_alloc[MAX_T + CPU()];
+}
 
 void scope_z_heap_alloc(struct k_heap *heap, void *ret, size_t bytes, int sys)
 {
 	if (!ret || (!sys && heap == &_system_heap))
 		return;
-	unsigned int c = CPU();
-	if (last_alloc[c] == ret)
+	void **last = last_slot();
+	if (*last == ret)
 		return;
-	last_alloc[c] = ret;
+	*last = ret;
 	heap_ev(HEAP_ALLOC, ret, bytes);
 }
 
@@ -352,9 +373,9 @@ void scope_z_heap_free(struct k_heap *heap, void *mem, int sys)
 {
 	if (!mem || (!sys && heap == &_system_heap))
 		return;
-	unsigned int c = CPU();
-	if (last_alloc[c] == mem)
-		last_alloc[c] = 0;              /* the same block may come back */
+	for (unsigned i = 0; i < ARRAY_SIZE(last_alloc); i++)
+		if (last_alloc[i] == mem)
+			last_alloc[i] = 0;      /* the same block may come back, to anyone */
 	heap_ev(HEAP_FREE, mem, 0);         /* the size: the viewer has it from the allocation */
 }
 
@@ -445,7 +466,7 @@ void sys_trace_thread_switched_in_user(void)
 	else if (from != SCOPE_NONE && pending[c].task == from)
 		arg = pending[c].state | (uint32_t)pending[c].kind << 8 | (uint32_t)pending[c].obj << 16;
 	pending[c].task = SCOPE_NONE;
-	if (from == to)
+	if (from == to || !ready)
 		return;
 	k_spinlock_key_t key = k_spin_lock(&lock);   /* the clock is read under the lock only */
 	uint64_t now = now_cycles();
@@ -740,6 +761,8 @@ static int scope_start(void)
 		pending[c].task = SCOPE_NONE;
 		out_task[c] = SCOPE_NONE;
 	}
+	ready = true;
 	return 0;
 }
-SYS_INIT(scope_start, PRE_KERNEL_1, 0);
+/* after the system clock driver (PRE_KERNEL_2, CONFIG_SYSTEM_CLOCK_INIT_PRIORITY) */
+SYS_INIT(scope_start, PRE_KERNEL_2, 99);

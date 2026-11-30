@@ -156,6 +156,13 @@ void scope_z_queue(const void *queue, int put);           /* k_queue (k_fifo, k_
 #define sys_port_trace_k_pipe_read_exit(pipe, rc) \
 	do { if ((rc) > 0) scope_z_pipe(pipe, 0, (size_t)(rc)); } while (0)
 
+/* k_poll: no hook just before it waits: the reason is set on the way in and
+   dropped if it returns without having waited */
+#undef sys_port_trace_k_poll_api_poll_enter
+#define sys_port_trace_k_poll_api_poll_enter(events)    scope_z_block(0, 0, 6)
+#undef sys_port_trace_k_poll_api_poll_exit
+#define sys_port_trace_k_poll_api_poll_exit(events, ret) scope_z_unblock()
+
 /* k_sleep (4.0: sleep; 4.5: sleep_ticks). If it returns without having
    slept (no wait), the reason is dropped, not left for a later preemption */
 #undef sys_port_trace_k_thread_sleep_enter

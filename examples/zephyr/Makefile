@@ -5,6 +5,8 @@
 #   make BOARD=qemu_cortex_m3     Cortex-M3 in QEMU: the Zephyr SDK's ARM toolchain
 #                                 (ZEPHYR_SDK_INSTALL_DIR) and the cmsis module (ZMODS=/path/to/cmsis)
 #   make BOARD=qemu_cortex_m3 run
+#   make BOARD=qemu_x86_64        two CPUs (SMP) in QEMU: the SDK's x86_64 toolchain, qemu-system-x86_64
+#   make BOARD=qemu_x86_64 run
 # Each board builds in its own folder: build-<board>/
 BOARD   ?= native_sim/native/64
 SCOPE   ?= PYTHONPATH=../.. python3 -m ghazni_scope
@@ -18,18 +20,23 @@ ZMODS   ?=
 INWS    := $(shell cd "$(ZEPHYR_BASE)" 2>/dev/null && west topdir 2>/dev/null)
 MODULES := $(if $(INWS),$(if $(ZMODS),-DZEPHYR_EXTRA_MODULES="$(subst $() ,;,$(ZMODS))"),\
              -DZEPHYR_MODULES="$(subst $() ,;,$(strip $(ZMODS) $(abspath ../../targets/zephyr)))")
-SRC     := CMakeLists.txt prj.conf $(wildcard boards/*) src/main.c ../../targets/zephyr/scope_zephyr.c \
+X86     := $(findstring qemu_x86_64,$(BOARD))
+SRC     := CMakeLists.txt prj.conf $(wildcard conf/*) src/main.c ../../targets/zephyr/scope_zephyr.c \
            ../../targets/zephyr/include/tracing_user.h ../../targets/zephyr/Kconfig ../../include/scope_proto.h
-OUT     := $(B)/zephyr/$(if $(NATIVE),zephyr.exe,zephyr.elf)
+# qemu_x86_64 boots from two images QEMU loads (Zephyr's qemu_kernel_target makes them)
+OUT     := $(B)/zephyr/$(if $(NATIVE),zephyr.exe,$(if $(X86),zephyr-qemu-main.elf,zephyr.elf))
 QEMU_M3 := qemu-system-arm -cpu cortex-m3 -machine lm3s6965evb -display none -monitor none -serial stdio
+QEMU_X86 := qemu-system-x86_64 -m 32 -cpu qemu64,+x2apic,mmx,mmxext,sse,sse2 -machine q35 -no-reboot \
+           -nographic -monitor none -serial stdio -smp cpus=2 -kernel $(B)/zephyr/zephyr-qemu-locore.elf \
+           -device loader,file=$(B)/zephyr/zephyr-qemu-main.elf
 
 $(OUT): $(SRC)
 	@test -n "$(ZEPHYR_BASE)" || { echo "set ZEPHYR_BASE to a Zephyr tree (docs/ZEPHYR.md)"; exit 1; }
 	cmake -S . -B $(B) -G Ninja -DBOARD=$(BOARD) $(MODULES) -Wno-dev >/dev/null
-	ninja -C $(B) >/dev/null
+	ninja -C $(B) $(if $(X86),qemu_kernel_target) >/dev/null
 
 run: $(OUT)
-	$(SCOPE) --exec "$(if $(NATIVE),$(OUT) --stop_at=10,$(QEMU_M3) -kernel $(OUT))"
+	$(SCOPE) --exec "$(if $(NATIVE),$(OUT) --stop_at=10,$(if $(X86),$(QEMU_X86),$(QEMU_M3) -kernel $(OUT)))"
 
 clean:
 	rm -rf build-*

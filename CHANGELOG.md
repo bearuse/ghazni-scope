@@ -1,5 +1,18 @@
 # 변경 이력
 
+## 0.15.1
+
+**Zephyr, CPU 여럿(SMP)** ([docs/ZEPHYR.md](docs/ZEPHYR.md))
+- `qemu_x86_64`(CPU 2개)에서 시험: 두 CPU 모두의 스레드, 유실 없음. 시험 `tests/run_freertos.py zephyr-smp`, CI 작업, `make BOARD=qemu_x86_64 run`
+- 고친 것(SMP와 x86에서 드러남):
+  - x86에서 부팅하자마자 멈추던 것: 시계(HPET)를 드라이버가 연결하기 전에 읽어 페이지 폴트. 시스템 시계가 준비된 뒤(PRE_KERNEL_2 끝)부터 기록
+  - CPU마다 있는 idle 스레드가 일반 스레드("idle 00", "idle 01")로 보이던 것: 주소로 알아봄
+  - 스레드가 CPU를 옮겨 다니면 힙 할당 하나가 두 번 기록되거나(경고 "double") 빠지던 것: 중복 거르기를 스레드마다
+- `k_poll`에서 기다리는 것을 `wait`로(기다리지 않고 돌아오면 지움)
+
+**RT-Thread**
+- 가득 찬 큐에 보내려던 스레드가 기다리기 직전에 선점되면 큐 개수가 한도보다 1 많게(8개 큐에 9) 보이던 것, 보내기가 시간 초과로 끝나도 하나 들어간 것으로 보이던 것
+
 ## 0.15.0
 
 **RT-Thread 지원** ([docs/RTTHREAD.md](docs/RTTHREAD.md))

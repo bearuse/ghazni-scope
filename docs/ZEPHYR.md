@@ -138,7 +138,8 @@ Zephyr의 추적 방식 중 `CONFIG_TRACING_USER`는 스레드 전환, 준비됨
 | `k_sleep`, `k_msleep` | sleep | `sleep` |
 | `k_mem_slab_alloc`에서 막힘(블록 없음) | recv + 객체 | `recv job_slab` |
 | `k_pipe_put`/`k_pipe_write`에서 막힘(가득), `k_pipe_get`/`k_pipe_read`에서 막힘 | send / recv + 객체 | `recv log_pipe` |
-| 그 밖의 기다림(`k_poll`, `k_heap_alloc`이 빈 힙에서 기다림 등) | recv(객체 없음) | `recv` |
+| `k_poll`에서 기다림 | wait(객체 없음) | `wait` |
+| 그 밖의 기다림(`k_heap_alloc`이 빈 힙에서 기다림 등) | recv(객체 없음) | `recv` |
 | `k_sem_give`, `k_mutex_unlock`, `k_msgq_put`, `k_event_post`/`set`, `k_fifo_put` 등 (ISR 포함) | signal | 깃발, 객체 열, 화살표 |
 | `k_sem_take`, `k_mutex_lock`, `k_msgq_get`, `k_event_wait`, `k_fifo_get` 성공 | take | 객체 열(mutex는 잡은 구간 막대) |
 | `k_mem_slab_alloc` / `k_mem_slab_free` | take / signal (남은 블록 수) | 객체 열(세마포어처럼 개수) |
@@ -181,5 +182,7 @@ UART를 쓰지 않는 보드는 `prj.conf`에 `CONFIG_GHAZNI_SCOPE_SNAPSHOT=y`(�
 
 - **확인함 (native_sim)**: `tests/run_freertos.py zephyr`가 Zephyr v4.0.0과 v4.5.0의 `native_sim/native/64`에서 확인합니다: 유실 0, 스레드 이름(idle과 부팅용 임시 스레드는 빠짐), 우선순위, 객체 이름과 종류, 막힌 이유(consumer는 큐, producer는 가득 찬 큐, high는 mutex, isr_handler는 세마포어), mutex를 잡은 구간, 매 주기 우선순위 상속 9 → 5 → 9, 큐가 차고 비는 것, 통신 흐름, 인터럽트(20 ms마다), `k_event`·`k_fifo`의 흐름과 막힌 이유, 시스템 힙과 따로 만든 힙, `k_mem_slab`의 남은 블록, `k_pipe`의 바이트 수와 깨움, 글·상태 기계·사용자 값, 통계.
 - **확인함 (Cortex-M3, QEMU)**: `tests/run_freertos.py zephyr-m3`가 같은 것과, 스레드가 실제로 쓴 CPU 시간, SysTick 인터럽트, 도는 보드의 스냅숏(QEMU의 GDB 서버)을 확인합니다. 비행 기록기 모드는 손으로 한 번 해 봤습니다.
-- 셋 다(4.0, 4.5의 native_sim, 4.0의 Cortex-M3) CI에서 돕니다.
-- **아직 못 함**: 실제 보드, CPU 여럿(SMP: 기록기는 CPU마다 따로 기록하도록 짜여 있지만 SMP 보드로 돌려 보지 않음), `k_poll`(기다리기 직전을 알려 주는 훅이 없어 `recv`로만 보임), 시스템 힙의 `k_realloc`, Cortex-M3 예제는 v4.0에서만(v4.5는 Zephyr SDK 1.0이 필요해 아직 안 돌려 봄), v4.0과 v4.5 사이의 버전(같은 훅을 쓰므로 될 것으로 봄).
+- **확인함 (CPU 2개, SMP)**: `tests/run_freertos.py zephyr-smp`가 `qemu_x86_64`(QEMU, CPU 2개)에서 같은 것과, 두 CPU 모두에서 데모 스레드가 도는지, 유실·망가진 프레임이 없는지를 확인합니다. Zephyr SDK의 x86_64 도구와 `qemu-system-x86_64`가 필요합니다(`make BOARD=qemu_x86_64 run`).
+- 넷 다(4.0과 4.5의 native_sim, 4.0의 Cortex-M3, 4.0의 x86_64 SMP) CI에서 돕니다.
+- **x86**: 기록기가 인터럽트 번호를 읽지 못해 모든 인터럽트가 0번으로 보입니다(예제에서는 시스템 시계 하나뿐이라 `sys_clock`으로 이름 붙임). 부팅 맨 처음(시스템 시계가 준비되기 전, PRE_KERNEL_2까지)은 기록하지 않습니다. x86의 HPET처럼 드라이버가 연결하기 전에는 시계를 읽을 수 없는 보드가 있기 때문입니다.
+- **아직 못 함**: 실제 보드, `k_poll`이 무엇을 기다리는지(훅이 알려 주지 않아 객체 없이 `wait`로만), 시스템 힙의 `k_realloc`, Cortex-M3 예제는 v4.0에서만(v4.5는 Zephyr SDK 1.0이 필요해 아직 안 돌려 봄), v4.0과 v4.5 사이의 버전(같은 훅을 쓰므로 될 것으로 봄).
