@@ -126,6 +126,7 @@ struct task_rec {
     uint64_t run_ticks, run_from;
     struct rt_object *wait_obj;         /* the last object it tried: what it waits on if it stops */
     uint8_t wait_state;                 /* SCOPE_ST_RECV, _SEND or _WAIT */
+    uint8_t parked;                     /* switched out suspended (not just preempted) */
 };
 static struct task_rec tasks[SCOPE_MAX_TASKS];
 static uint8_t ntasks;
@@ -329,6 +330,7 @@ static void on_switch(rt_thread_t from, rt_thread_t to)
     if (f < ntasks) {
         tasks[f].run_ticks += now - tasks[f].run_from;
         tasks[f].state = (uint8_t)(arg & 0xFF);
+        tasks[f].parked = (arg & 0xFF) != SCOPE_ST_READY;
     }
     if (t < ntasks) {
         tasks[t].run_from = now;
@@ -336,12 +338,15 @@ static void on_switch(rt_thread_t from, rt_thread_t to)
     }
     put(TEV_SWITCH, f, t, arg);
     out_task = t;
-    if (t < ntasks && tasks[t].wait_obj) {      /* it runs again: whatever it waited for is over */
+    /* it runs again after a wait: whatever it waited for is over. Preempted
+       before it could wait (between the give hook and suspending), it has
+       not waited yet: kept */
+    if (t < ntasks && tasks[t].wait_obj && tasks[t].parked) {
         if (tasks[t].wait_state == SCOPE_ST_SEND) {
             /* a sender that waited on a full queue or mailbox: a receiver made room,
                its message goes in now (RT-Thread has no hook there) */
             uint8_t o = oid(tasks[t].wait_obj);
-            if (o != SCOPE_NONE)
+            if (o != SCOPE_NONE && !is_full(tasks[t].wait_obj))    /* still full: it timed out */
                 put(TEV_SIGNAL, t, o, level(tasks[t].wait_obj) + 1);
         }
         tasks[t].wait_obj = 0;
