@@ -13,7 +13,7 @@ HAS_B = {1, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18}     # scope_proto.h, 'D' fr
 HAS_ARG = {1, 3, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}
 NTFN_KIND = {0: "event", 1: "mutex", 2: "semaphore", 3: "queue", 4: "event group",
              5: "timer", 6: "stream buffer", 7: "message buffer"}
-OS_NAME = {0: "Ghazni", 1: "FreeRTOS", 2: "Zephyr", 3: "ThreadX"}
+OS_NAME = {0: "Ghazni", 1: "FreeRTOS", 2: "Zephyr", 3: "ThreadX", 4: "RT-Thread"}
 TSTR_FIRST, TSTR_STATE, HEAP_ADDR = 0x80, 0x40, 0x80
 STATES = ["inactive", "running", "ready", "send", "recv", "reply", "wait", "sleep",
           "FAULTED", "exited", "stopped", "throttled"]

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """End to end: build the demo (examples/common/demo.c for FreeRTOS,
-examples/zephyr for Zephyr, examples/threadx-mps2 for ThreadX) for a target, run it, read its stream with
+examples/zephyr for Zephyr, examples/threadx-mps2 for ThreadX, examples/rtthread-mps2
+for RT-Thread) for a target, run it, read its stream with
 ghazni-scope --check and check what the Scope saw.
 
     tests/run_freertos.py posix     FreeRTOS on Linux (POSIX port)
@@ -18,6 +19,8 @@ ghazni-scope --check and check what the Scope saw.
                                     (the ARM toolchain) and ZMODS (the cmsis module)
     tests/run_freertos.py threadx   ThreadX (examples/threadx-mps2) on Cortex-M3 in QEMU: the
                                     stream, a snapshot of a running board, a flight recorder after a crash
+    tests/run_freertos.py rtthread  RT-Thread (examples/rtthread-mps2) on Cortex-M3 in QEMU, the same
+                                    (RT-Thread's kernel: tools/get-rtthread.sh)
     tests/run_freertos.py           all of them (skipped where the tools are missing)
 """
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -337,6 +340,87 @@ def threadx_verify(s, tag="threadx"):
           and any(x[1] == "switch" and x[4] == 255 for x in s["events"]), (len(s["segments"]), c))
 
 
+def rtthread_verify(s, tag="rtthread"):
+    """the RT-Thread demo (examples/rtthread-mps2/main.c)"""
+    if not s:
+        check(f"{tag}: the stream started", False, "no summary")
+        return
+    names = {v["name"]: int(k) for k, v in s["tasks"].items()}
+    c, o = s["counters"], s["objects"]
+    span = s["now"]
+    check(f"{tag}: stream from RT-Thread, events and no loss",
+          s["os"] == "RT-Thread" and c["events"] > 5000 and c["lost"] == 0 and c["gaps"] == 0, (s["os"], c))
+    check(f"{tag}: threads named (RT-Thread's main and timer threads among them, idle as the CPU's idle)",
+          {"producer", "consumer", "low", "mid", "high", "controller", "worker", "isr_handler", "logger", "printer",
+           "tracer", "main", "timer"} == set(names), sorted(names))
+    prio = {v["name"]: v.get("prio") for v in s["tasks"].values()}
+    check(f"{tag}: priorities carried as 127 - RT-Thread's: high 5 -> 122, low 9 -> 118, tracer 30 -> 97",
+          prio.get("high") == 122 and prio.get("low") == 118 and prio.get("tracer") == 97, prio)
+    kinds = dict(zip(o["notifications"], o["ntfn_kinds"]))
+    want = {"samples": "queue", "log_mb": "queue", "bus_lock": "mutex", "done": "semaphore", "isr_sem": "semaphore",
+            "log_sem": "semaphore", "flags": "event group", "tick100": "timer", "blocks": "semaphore"}
+    check(f"{tag}: objects with RT-Thread's names and their kinds (the threads' own timers left out)",
+          all(kinds.get(k) == v for k, v in want.items())
+          and not any(n in kinds for n in ("producer", "low", "high")), kinds)
+    if not all(kinds.get(k) == v for k, v in want.items()):
+        return
+    obj = {n: i for i, n in enumerate(o["notifications"])}
+    blk = s["blocked"] + [x[:6] for x in s["open_blocked"]]
+    def blocked_on(task, name, state):
+        return any(b[0] == names[task] and b[4] == 2 and b[5] == obj[name] and b[3] == state for b in blk)
+    check(f"{tag}: blocking reasons (the last object tried): consumer on the queue, producer sending to it "
+          "(full), high on the mutex, worker on the event, isr_handler and logger on semaphores, printer on the mailbox",
+          blocked_on("consumer", "samples", 4) and blocked_on("producer", "samples", 3) and blocked_on("high", "bus_lock", 4)
+          and blocked_on("worker", "flags", 6) and blocked_on("isr_handler", "isr_sem", 4)
+          and blocked_on("logger", "log_sem", 4) and blocked_on("printer", "log_mb", 4),
+          __import__("collections").Counter((b[0], b[3], b[5]) for b in blk if b[4] == 2))
+    check(f"{tag}: rt_thread_mdelay / delay_until seen as sleep (no object)",
+          any(b[3] == 7 and b[4] == 0 and b[0] == names["producer"] for b in blk), blk[:5])
+    holds = [h for h in s["holds"] if h[0] == obj["bus_lock"]]
+    pr = [tuple(p[1:]) for p in s["prios"]]
+    check(f"{tag}: low holds bus_lock ~30 ms and inherits high's priority every cycle (9 -> 5 -> 9)",
+          any(h[1] == names["low"] and 0.02 < h[3] - h[2] < 0.06 for h in holds)
+          and pr.count((names["low"], 122, 118)) >= 4 and pr.count((names["low"], 118, 122)) >= 4, (holds[:4], pr[:4]))
+    q = [x[2] for x in s["semcount"] if x[1] == obj["samples"]]
+    check(f"{tag}: queue fills to its 8 messages and empties", q and max(q) == 8 and min(q) == 0, sorted(set(q)))
+    comm = {(x[0], x[1], x[2]): x[3] for x in s["comm"]}
+    flows = [(names["producer"], "ntfn", obj["samples"]), (obj["samples"], "ntw", names["consumer"]),
+             (24, "isig", obj["isr_sem"]), (obj["isr_sem"], "ntw", names["isr_handler"]),
+             (names["timer"], "ntfn", obj["log_sem"]), (obj["log_sem"], "ntw", names["logger"]),
+             (names["logger"], "ntfn", obj["log_mb"]), (obj["log_mb"], "ntw", names["printer"]),
+             (names["controller"], "ntfn", obj["flags"]), (obj["flags"], "ntw", names["worker"]),
+             (15, "irqw", names["producer"])]
+    got = [comm.get(k, 0) for k in flows]
+    check(f"{tag}: who wakes whom: producer -> samples -> consumer, timer0 -> isr_sem -> isr_handler, the timer "
+          "thread -> log_sem -> logger -> log_mb -> printer, controller -> flags -> worker, SysTick ends a sleep",
+          got[0] > 100 and got[1] > 10 and got[2] >= span / 0.02 * 0.6 and got[3] >= got[2] * 0.9
+          and all(g >= span / 0.1 * 0.6 for g in got[4:8]) and got[8] > 5 and got[9] > 5 and got[10] > 100,
+          list(zip(flows, got)))
+    cbs = [h for h in s["holds"] if h[0] == obj["tick100"]]
+    free = [x[2] for x in s["semcount"] if x[1] == obj["blocks"]]
+    check(f"{tag}: soft timer tick100 every 100 ms in the timer thread; memory pool 'blocks' as free blocks (4 -> 3 -> 4)",
+          len(cbs) >= span / 0.1 * 0.6 and all(h[1] == names["timer"] for h in cbs)
+          and free and set(free) == {3, 4}, (len(cbs), sorted(set(free))))
+    isr = {x[0]: x for x in s["isr_stats"]}
+    st = sorted(x[3] for x in s["isr"] if x[2] == 15)
+    p99 = st[len(st) * 99 // 100] if st else 1
+    check(f"{tag}: interrupts by exception number: SysTick (15) at 1 kHz, timer0 (24) every 20 ms",
+          o["irqs"].get("15") == "SysTick" and o["irqs"].get("24") == "timer0" and 24 in isr
+          and 15 in isr and isr[15][1] >= span * 1000 * 0.6 and p99 < 0.0005, (o["irqs"], s["isr_stats"], p99))
+    texts = [t[3] for t in s["texts"]]
+    check(f"{tag}: printf text, state machine, user values",
+          any(t.startswith("sample ") for t in texts) and any("waited" in t for t in texts)
+          and any(t.startswith("log #") for t in texts)
+          and {x[3] for x in s["states"]} >= {"IDLE", "MEASURE", "SEND"} and len(s["users"]) > 10, texts[:3])
+    hp = s["heap_now"].get(str(names["consumer"]))
+    check(f"{tag}: heap (rt_malloc / rt_free): consumer's blocks, no warnings",
+          hp and 64 <= hp[1] <= 256 and not s["heap_warn"], (hp, s["heap_warn"][:3]))
+    tab = {r["name"]: r for r in s["table"]}
+    check(f"{tag}: statistics: CPU time and stack use per thread (RT-Thread's '#' fill), the tracer under 10 %",
+          tab["mid"]["cpu_ms"] > tab["low"]["cpu_ms"] > 0 and 0 < tab["consumer"]["stack"][0] < tab["consumer"]["stack"][1] == 1024
+          and tab["tracer"]["cpu_ms"] < 0.10 * span * 1000, {k: (v["cpu_ms"], v["stack"]) for k, v in tab.items()})
+
+
 def live_stream(cmd, secs):
     """The browser's view of the stream: the full snapshot plus the live deltas
     -> (events, run segments) as the page would hold them, and a full snapshot after."""
@@ -382,7 +466,7 @@ def make(d, *args):
 
 
 targets = sys.argv[1:] or ["posix", "mps2", "mps2-rtt", "mps2-snapshot", "esp32", "esp32c3", "zephyr", "zephyr-m3",
-                           "threadx"]
+                           "threadx", "rtthread"]
 if "posix" in targets:
     print("=== FreeRTOS on Linux (POSIX port) ===")
     if make("freertos-posix"):
@@ -670,5 +754,50 @@ if "threadx" in targets:
                      c["events"][-3:]))
     else:
         check("threadx: build", False)
+if "rtthread" in targets:
+    print("=== RT-Thread on Cortex-M3 (QEMU mps2-an385) ===")
+    if not shutil.which(QEMU) or not shutil.which("clang") or not shutil.which("ld.lld"):
+        print("  [SKIP] needs qemu-system-arm, clang and ld.lld")
+        if sys.argv[1:]:
+            fails += 1
+    elif not os.path.exists(os.path.join(ROOT, "third_party", "rt-thread", "include", "rtthread.h")):
+        print("  [SKIP] needs RT-Thread's kernel: tools/get-rtthread.sh")
+        if sys.argv[1:]:
+            fails += 1
+    elif make("rtthread-mps2") and make("rtthread-mps2", "snapshot"):
+        import socket
+        rd = os.path.join(ROOT, "examples", "rtthread-mps2")
+        elf = os.path.join(rd, "build", "demo.elf")
+        rtthread_verify(scope(f"{QEMU} -M mps2-an385 -display none -monitor none -serial stdio -kernel {elf}", 5))
+
+        def rt_snapshot(elf, after_s):
+            so = socket.socket(); so.bind(("127.0.0.1", 0)); gport = so.getsockname()[1]; so.close()
+            q = subprocess.Popen([QEMU, "-M", "mps2-an385", "-display", "none", "-monitor", "none", "-serial", "null",
+                                  "-gdb", f"tcp:127.0.0.1:{gport}", "-kernel", elf],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(after_s)
+                return scope(None, 0, ["--snapshot-gdb", f"127.0.0.1:{gport}", "--elf", elf])
+            finally:
+                q.kill()
+                q.wait()
+        a = rt_snapshot(elf, 2.0)
+        an = {v["name"] for v in a["tasks"].values()} if a else set()
+        check("rtthread: snapshot of the running board through QEMU's GDB server: the ring's 2048 events, names",
+              a and a["os"] == "RT-Thread" and a["counters"]["events"] == 2048 and {"producer", "consumer", "tracer"} <= an,
+              a and (a["os"], a["counters"], sorted(an)))
+        c = rt_snapshot(os.path.join(rd, "build-snap", "demo.elf"), 3.0)
+        if c:
+            cnames = {int(k): v["name"] for k, v in c["tasks"].items()}
+            sw = [e for e in c["events"] if e[1] == "switch"]
+            texts = [t[3] for t in c["texts"]]
+        check("rtthread: flight recorder (no tracer, no stream) after the board stops at 1.5 s: the ring full, "
+              "the last switch into crasher, its last words last",
+              c and "tracer" not in cnames.values() and c["counters"]["events"] == 8192
+              and cnames.get(sw[-1][4]) == "crasher" and texts and texts[-1] == "about to crash"
+              and c["events"][-1][1] == "print",
+              c and (c["counters"], texts[-2:], [(e[0], cnames.get(e[4])) for e in sw[-2:]], c["events"][-3:]))
+    else:
+        check("rtthread: build", False)
 print("ALL PASS" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

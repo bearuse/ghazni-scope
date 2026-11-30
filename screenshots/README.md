@@ -160,3 +160,12 @@ mutex `bus_lock` 하나에 일어난 일을 시간순으로 봅니다. 매 주�
 - `mid`(6, 주황)는 `low`가 mutex를 놓은 뒤에야 50 ms 돕니다.
 - `SysTick` 열의 짧은 눈금이 1 ms마다 오는 ThreadX의 틱, `timer0` 열이 20 ms마다 `isr_sem`을 주는 인터럽트입니다.
 - 맨 왼쪽 `System Timer Th`는 ThreadX의 타이머 스레드입니다. sleep이 끝날 때마다 깨어나 일하고 스스로 `stopped`(suspend)합니다.
+
+### RT-Thread: 우선순위 역전과 상속
+![RT-Thread](rtthread-trace.png)
+
+`examples/rtthread-mps2`를 QEMU의 Cortex-M3(mps2-an385)에서 받은 화면입니다([docs/RTTHREAD.md](../docs/RTTHREAD.md)).
+
+- `low`(9)가 mutex `bus_lock`을 잡은 동안 `high`(5)가 `lock bus_lock`으로 막히고, `low`의 우선순위가 9 → 5로 오릅니다(오른쪽 레이블).
+- `producer`가 몰아서 보내 `queue samples`가 8개까지 찹니다(객체 열의 숫자).
+- `mutex heap`과 `semaphore stimer`는 RT-Thread 자신의 객체(힙을 지키는 mutex, 소프트 타이머 스레드가 기다리는 세마포어)입니다.

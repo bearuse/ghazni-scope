@@ -405,6 +405,7 @@ const EN = {
   "인터럽트": "Interrupt", "커널 처리 시간: IRQ부터 처리 끝까지": "kernel handling time: from IRQ to the end", "처리 시간: scope_isr_begin부터 scope_isr_end까지": "handler time: scope_isr_begin to scope_isr_end",
   "처리 시간: Zephyr가 인터럽트에 들어가서 나올 때까지": "handler time: from Zephyr's interrupt entry to its exit",
   "처리 시간: _tx_execution_isr_enter부터 _tx_execution_isr_exit까지": "handler time: from _tx_execution_isr_enter to _tx_execution_isr_exit",
+  "처리 시간: rt_interrupt_enter부터 rt_interrupt_leave까지": "handler time: from rt_interrupt_enter to rt_interrupt_leave",
   "평균": "Avg", "합계": "Total",
   "기록 파일: ": "Recording: ", "연결 끊김": "Disconnected", "스트림 없음": "No stream", "실시간": "Live", "멈춤": "Paused",
   "실행 구간": "Run", "길이": "Length", "진행 중": "in progress", " (설정 {0})": " (base {0})", "CPU 사용": "CPU use", "평균 {0} % · 지금 {1} %": "average {0} % · now {1} %",
@@ -502,11 +503,11 @@ function osText() {
 }
 // Zephyr, ThreadX: the stream carries 127 - priority (higher = more urgent, as the
 // others); shown as the system's own numbers (lower = more urgent)
-const LOW_URGENT = { Zephyr: 1, ThreadX: 1 };
+const LOW_URGENT = { Zephyr: 1, ThreadX: 1, "RT-Thread": 1 };
 const prioText = v => v === undefined || v === null ? "?" : LOW_URGENT[D.os] ? 127 - v : v;
 function osTexts() {
   const o = osText();
-  const heapOf = { Zephyr: ["k_malloc", "k_free"], ThreadX: ["tx_byte_allocate", "tx_byte_release"] }[D.os];
+  const heapOf = { Zephyr: ["k_malloc", "k_free"], ThreadX: ["tx_byte_allocate", "tx_byte_release"], "RT-Thread": ["rt_malloc", "rt_free"] }[D.os];
   if (heapOf) Object.assign(o, LANG === "en"
     ? { heap: `<code>${heapOf[0]}</code> / <code>${heapOf[1]}</code>: use over time and blocks not freed yet. "(outside tasks)" = allocated before the scheduler started or in an interrupt`,
         heapEmpty: `(${heapOf[0]})` }
@@ -1522,7 +1523,7 @@ function drawStats() {
       <td>${r.max_lat_ms ? fmtD(r.max_lat_ms / 1000) : "–"}</td><td>${r.cpu_ms ? fmtD(r.cpu_ms / 1000) : "–"}</td><td>${r.kern_ms ? fmtD(r.kern_ms / 1000) : "–"}</td><td>${r.kern_pct ?? 0}</td><td>${r.cpu_avg_pct ?? 0}</td>
       <td>${r.win_pct}</td><td>${r.cpu_pct}</td><td>${r.boosts || 0}</td><td>${r.throttles}</td><td>${r.stack}%</td></tr>`).join("");
   $("isrTab").innerHTML = !D.isrStats.length ? "" :
-    `<tr><th class="l">${T("인터럽트")} (${T(D.os === "Ghazni" ? "커널 처리 시간: IRQ부터 처리 끝까지" : D.os === "Zephyr" ? "처리 시간: Zephyr가 인터럽트에 들어가서 나올 때까지" : D.os === "ThreadX" ? "처리 시간: _tx_execution_isr_enter부터 _tx_execution_isr_exit까지" : "처리 시간: scope_isr_begin부터 scope_isr_end까지")})</th><th>${T("횟수")}</th><th>${T("평균")}</th><th>${T("최대")}</th><th>${T("합계")}</th><th>CPU %</th></tr>` +
+    `<tr><th class="l">${T("인터럽트")} (${T(D.os === "Ghazni" ? "커널 처리 시간: IRQ부터 처리 끝까지" : D.os === "Zephyr" ? "처리 시간: Zephyr가 인터럽트에 들어가서 나올 때까지" : D.os === "ThreadX" ? "처리 시간: _tx_execution_isr_enter부터 _tx_execution_isr_exit까지" : D.os === "RT-Thread" ? "처리 시간: rt_interrupt_enter부터 rt_interrupt_leave까지" : "처리 시간: scope_isr_begin부터 scope_isr_end까지")})</th><th>${T("횟수")}</th><th>${T("평균")}</th><th>${T("최대")}</th><th>${T("합계")}</th><th>CPU %</th></tr>` +
     D.isrStats.map(([id, n, sum, max]) => `<tr><td class="l">${esc(irqName(id))}</td><td>${n}</td><td>${fmtD(sum / n)}</td><td><b>${fmtD(max)}</b></td>
       <td>${fmtD(sum)}</td><td>${D.now ? (sum / D.now * 100).toFixed(2) : 0}</td></tr>`).join("");
 }
