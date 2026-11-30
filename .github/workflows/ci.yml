@@ -124,3 +124,25 @@ jobs:
           . "$RUNNER_TEMP/venv/bin/activate"
           ZEPHYR_BASE="$RUNNER_TEMP/zephyr" ZEPHYR_SDK_INSTALL_DIR="$RUNNER_TEMP/zephyr-sdk-0.17.0" ZMODS="$RUNNER_TEMP/cmsis" \
             python3 tests/run_freertos.py zephyr-m3
+
+  # two CPUs (SMP): qemu_x86_64 with the SDK's x86_64 toolchain
+  zephyr-smp:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build device-tree-compiler qemu-system-x86
+      - name: Zephyr v4.0.0, its Python packages, the SDK's x86_64 toolchain
+        run: |
+          git clone -q --depth 1 --branch v4.0.0 https://github.com/zephyrproject-rtos/zephyr "$RUNNER_TEMP/zephyr"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q -r "$RUNNER_TEMP/zephyr/scripts/requirements-base.txt"
+          cd "$RUNNER_TEMP"
+          curl -sL https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v0.17.0/zephyr-sdk-0.17.0_linux-x86_64_minimal.tar.xz | tar xJ
+          curl -sL https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v0.17.0/toolchain_linux-x86_64_x86_64-zephyr-elf.tar.xz | tar xJ -C zephyr-sdk-0.17.0
+          zephyr-sdk-0.17.0/setup.sh -c
+      - name: Zephyr demo on two CPUs (QEMU qemu_x86_64), read by the tool
+        run: |
+          . "$RUNNER_TEMP/venv/bin/activate"
+          ZEPHYR_BASE="$RUNNER_TEMP/zephyr" ZEPHYR_SDK_INSTALL_DIR="$RUNNER_TEMP/zephyr-sdk-0.17.0" \
+            python3 tests/run_freertos.py zephyr-smp

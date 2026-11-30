@@ -198,6 +198,9 @@ int main(void)
 	scope_isr_name(0, "sys_clock");             /* native_sim's timer interrupt */
 #elif defined(CONFIG_CPU_CORTEX_M)
 	scope_isr_name(15, "sys_clock");            /* SysTick */
+#elif defined(CONFIG_X86)
+	scope_isr_name(0, "sys_clock");             /* x86: the recorder cannot tell interrupts apart
+	                                               (all are 0); here the only one is the system clock */
 #endif
 	k_timer_start(&tick20_timer, K_MSEC(20), K_MSEC(20));
 	return 0;
