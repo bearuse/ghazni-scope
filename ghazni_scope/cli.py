@@ -28,12 +28,12 @@ udp <this host as the target sees it> <port>') into the shell when it sees
 the prompt, and 'trace stream off' when it exits. The FreeRTOS recorder
 streams from the start.
 """
-import argparse, collections, json, os, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, zlib
+import argparse, collections, hmac, json, os, shlex, signal, socket, subprocess, sys, threading, time, urllib.parse, zlib, secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
 from .protocol import Splitter, parse
-from .model import Model, KEEP_S, DELTA_KEYS, ORDER_SLACK_S
+from .model import Model, KEEP_S
 # a window of a long recording: a little under what the model keeps (reading stops a
 # frame past the window's end, and the model then trims to its last KEEP_S)
 WINDOW_S = KEEP_S - 5
@@ -315,51 +315,19 @@ def reader(link, model, args, state):
 # Live deltas overlap the previous one by 1 ms (an item can arrive a little
 # out of order, e.g. from another CPU), so the browser would get the items of
 # that 1 ms twice. Each delta drops what the previous message already carried.
-DELTA_LISTS = ("segments", "ready", "marks", "events", "instances", "users", "texts", "states", "heap",
-               "isr", "prios", "blocked", "holds", "serves", "semcount", "load")
-DELTA_TAIL_S = 0.01         # the overlap (1 ms) is at the end of each list: what was
-                            # sent within this much of a list's newest item is kept
-
-
-def delta_tails(d):
-    """per list: (its newest time, the items sent within DELTA_TAIL_S of it)"""
-    out = {}
-    for k in DELTA_LISTS:
-        items, key = d.get(k, []), DELTA_KEYS[k]
-        if not items:
-            continue
-        top = max(key(x) for x in items[-200:])
-        tail = []
-        for x in reversed(items):
-            if key(x) >= top - DELTA_TAIL_S:
-                tail.append(json.dumps(x))
-            elif key(x) < top - DELTA_TAIL_S - ORDER_SLACK_S:
-                break
-        out[k] = (top, collections.Counter(tail))
-    return out
-
-
-def dedupe_delta(d, prev):
-    """-> (d without the items prev already sent, the tails to check the next delta against).
-    Counted: two identical items (two equal allocations in the same microsecond) are
-    both kept unless both were sent already. Only items no newer than what was sent
-    can be repeats: the rest are kept without a look."""
-    tails = delta_tails(d)                      # of all d holds: the next delta overlaps it
-    for k in DELTA_LISTS:
-        if k in d and prev.get(k):
-            top, seen = prev[k]
-            seen, keep, key = collections.Counter(seen), [], DELTA_KEYS[k]
-            for x in d[k]:
-                if key(x) <= top and seen:
-                    j = json.dumps(x)
-                    if seen[j] > 0:
-                        seen[j] -= 1
-                        continue
-                keep.append(x)
-            d[k] = keep
-    for k, v in prev.items():                   # a list with nothing new: its tail still holds
-        tails.setdefault(k, v)
-    return d, tails
+def lan_addresses(bind):
+    """the addresses other devices reach this computer at (for the printed link)"""
+    if bind not in ("0.0.0.0", "::", ""):
+        return [bind]
+    out = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))     # no packet is sent: only picks the outgoing interface
+        out.append(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    return out or [socket.gethostname()]
 
 
 class _GzipStream:
@@ -402,6 +370,31 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    token = None                        # --bind other than this computer: the page's key
+
+    def _allowed(self):
+        """Without a token (this computer only) everything is allowed. With one, a
+        browser shows it once in the address (?token=…), gets it as a cookie and is
+        sent to the plain address; every other request must carry the cookie."""
+        if not Handler.token:
+            return True
+        url = urllib.parse.urlsplit(self.path)
+        given = urllib.parse.parse_qs(url.query).get("token", [""])[0]
+        if given and hmac.compare_digest(given, Handler.token):
+            self.send_response(303)
+            self.send_header("Location", url.path or "/")
+            self.send_header("Set-Cookie", f"gzscope={Handler.token}; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "gzscope" and hmac.compare_digest(v, Handler.token):
+                return True
+        self._send(403, "text/plain; charset=utf-8",
+                   "Ghazni Scope: open the address with ?token=... that the tool printed\n".encode())
+        return False
+
     def _send(self, code, ctype, body):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -411,6 +404,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if not self._allowed():
+            return
         if self.path in ("/", "/index.html"):
             with open(os.path.join(HERE, "web", "index.html"), "rb") as f:
                 self._send(200, "text/html; charset=utf-8", f.read())
@@ -477,31 +472,27 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile, raw = out, self.wfile
             try:
-                snap = self.model.snapshot()
-                snap["source"] = Handler.source
-                self.wfile.write(b"event: full\ndata: " + json.dumps(snap).encode() + b"\n\n")
-                self.wfile.flush()
-                last, console_n, ver, gen = snap["now"], snap["console_n"], self.model.version, Handler.gen
-                prev = delta_tails(snap)
+                def full():
+                    snap = self.model.snapshot()
+                    snap["source"] = Handler.source
+                    added = snap.pop("_added")
+                    self.wfile.write(b"event: full\ndata: " + json.dumps(snap).encode() + b"\n\n")
+                    self.wfile.flush()
+                    return added, snap["console_n"], self.model.version, Handler.gen
+                added, console_n, ver, gen = full()
                 while True:
                     time.sleep(0.2)
                     if Handler.gen != gen:      # switched to a file or back: start over
-                        snap = self.model.snapshot()
-                        snap["source"] = Handler.source
-                        self.wfile.write(b"event: full\ndata: " + json.dumps(snap).encode() + b"\n\n")
-                        self.wfile.flush()
-                        last, console_n, ver, gen = snap["now"], snap["console_n"], self.model.version, Handler.gen
-                        prev = delta_tails(snap)
+                        added, console_n, ver, gen = full()
                         continue
                     if self.model.version == ver:
                         self.wfile.write(b": idle\n\n")
                         self.wfile.flush()
                         continue
                     ver = self.model.version
-                    d = self.model.snapshot(since=last - 0.001)
-                    d, prev = dedupe_delta(d, prev)
+                    d = self.model.snapshot(after=added)   # exactly what came since the last one
+                    added = d.pop("_added")
                     d["console"], console_n = self.model.console_after(console_n)
-                    last = d["now"]
                     self.wfile.write(b"event: delta\ndata: " + json.dumps(d).encode() + b"\n\n")
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
@@ -512,6 +503,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "text/plain", b"not found")
 
     def do_POST(self):
+        if not self._allowed():
+            return
         if self.path == "/cmd":
             n = int(self.headers.get("Content-Length", 0))
             cmd = self.rfile.read(n).decode(errors="replace").strip()
@@ -630,7 +623,8 @@ def summary(model):
     s = model.snapshot()
     c = s["counters"]
     print(f"scope: {c['events']} events, {c['lost']} lost, {c['frames']} frames, "
-          f"{len(s['segments'])} run segments, {s['ncpus']} CPU(s), {len(s['tasks'])} tasks")
+          f"{len(s['segments'])} run segments, {s['ncpus']} CPU(s), {len(s['tasks'])} tasks"
+          + (f", {c['damaged']} damaged frames dropped" if c.get("damaged") else ""))
     for row in s["table"]:
         if row["runs"]:
             print(f"  {row['name']:<11} runs {row['runs']:6}  cpu {row['cpu_pct']:5.1f} %  "
@@ -675,9 +669,10 @@ def fail_on_results(conds, s, streamed):
         if not streamed:
             out.append({"condition": c, "passed": False, "detail": "no stream"})
         elif c == "lost":
-            n, gaps = s["counters"]["lost"], s["counters"]["gaps"]
-            out.append({"condition": c, "passed": not n and not gaps,
-                        "detail": f"{n} events lost, {gaps} gaps" if n or gaps else "nothing lost"})
+            n, gaps, bad = s["counters"]["lost"], s["counters"]["gaps"], s["counters"].get("damaged", 0)
+            out.append({"condition": c, "passed": not n and not gaps and not bad,
+                        "detail": f"{n} events lost, {gaps} gaps, {bad} damaged frames" if n or gaps or bad
+                        else "nothing lost"})
         else:
             tr = by_text.get(c)
             n = tr["hits"] if tr else 0
@@ -748,6 +743,11 @@ def main():
     ap.add_argument("--record")
     ap.add_argument("--perfetto")
     ap.add_argument("--port", type=int, default=8800, help="web view port")
+    ap.add_argument("--bind", default="127.0.0.1", metavar="ADDR",
+                    help="where the web view listens: 127.0.0.1 (this computer, the default), "
+                         "0.0.0.0 (also other devices: a phone, another PC; needs the token it prints)")
+    ap.add_argument("--token", help="the key other devices need (--bind other than 127.0.0.1); "
+                    "default: a new random one each run")
     ap.add_argument("--check", type=float, help="collect this many seconds, print a summary, exit")
     ap.add_argument("--send", action="append", default=[],
                     help="shell command to type once streaming (with --check), may repeat")
@@ -879,8 +879,17 @@ def run(a, model, qemu):
                 if Handler.model is Handler.live:
                     Handler.set_rec(rec, Handler.replay_window)
         threading.Thread(target=index, args=(a.replay,), daemon=True).start()
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"ghazni scope: open http://localhost:{a.port}", file=sys.stderr, flush=True)
+    local = a.bind in ("127.0.0.1", "localhost", "::1")
+    if not local:
+        Handler.token = a.token or secrets.token_urlsafe(16)
+    srv = ThreadingHTTPServer((a.bind, a.port), Handler)
+    if local:
+        print(f"ghazni scope: open http://localhost:{a.port}", file=sys.stderr, flush=True)
+    else:
+        for host in lan_addresses(a.bind):
+            print(f"ghazni scope: open http://{host}:{a.port}/?token={Handler.token}", file=sys.stderr, flush=True)
+        print("ghazni scope: anyone with this address sees the target and can type to it; "
+              "share it like a password", file=sys.stderr, flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -162,9 +162,10 @@ def zephyr_verify(s, tag, irq, native=True):
     check(f"{tag}: stream from Zephyr, events and no loss",
           s["os"] == "Zephyr" and c["events"] > 5000 and c["lost"] == 0 and c["gaps"] == 0, (s["os"], c))
     check(f"{tag}: threads named (idle and the boot's dummy thread not among them)",
-          {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "worker", "printer", "tracer",
-           "main"} >= set(names)
-          >= {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "worker", "printer", "tracer"},
+          {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "worker", "printer", "logger",
+           "tracer", "main"} >= set(names)
+          >= {"producer", "consumer", "low", "mid", "high", "controller", "isr_handler", "worker", "printer", "logger",
+              "tracer"},
           sorted(names))
     check(f"{tag}: priorities carried as 127 - Zephyr's (higher = more urgent)",
           {k: s["tasks"][str(v)]["prio"] for k, v in names.items() if k in ("high", "low", "isr_handler")}
@@ -208,9 +209,24 @@ def zephyr_verify(s, tag, irq, native=True):
           (kinds.get("flags"), kinds.get("jobs"), flows, round(s["now"] / 0.12)))
     hp = s["heap_now"].get(str(names["consumer"]))
     sizes = {x[3] for x in s["heap_live"]} | {abs(x[2]) for x in s["heap"] if x[1] == names["consumer"]}
-    check(f"{tag}: heap (k_malloc / k_free): consumer's blocks of 64..256 bytes, all freed, no warnings",
-          hp is not None and hp[1] >= 64 and not s["heap_warn"] and len(s["heap"]) > 100,
-          (hp, s["heap_warn"][:3], len(s["heap"]), sorted(sizes)[:8]))
+    hc = s["heap_now"].get(str(names["controller"]))
+    check(f"{tag}: heap: consumer's k_malloc / k_free (64..256 bytes) and controller's own k_heap "
+          "(k_heap_alloc / k_heap_free, 32..64 bytes), all freed, no warnings",
+          hp is not None and hp[1] >= 64 and hc is not None and hc[0] == 0 and 32 <= hc[1] <= 64
+          and not s["heap_warn"] and len(s["heap"]) > 100,
+          (hp, hc, s["heap_warn"][:3], len(s["heap"]), sorted(sizes)[:8]))
+    # k_mem_slab (a count of free blocks) and k_pipe (bytes in it)
+    slab = [x[2] for x in s["semcount"] if x[1] == obj.get("job_slab")]
+    pipe = [x[2] for x in s["semcount"] if x[1] == obj.get("log_pipe")]
+    check(f"{tag}: k_mem_slab job_slab: worker takes a block (4 -> 3), printer frees it; "
+          "k_pipe log_pipe: printer writes 4 bytes, logger waits for 8 and is woken by the second",
+          kinds.get("job_slab") == "semaphore" and kinds.get("log_pipe") == "stream buffer"
+          and set(slab) == {3, 4} and slab.count(3) >= s["now"] / 0.12 * 0.8
+          and set(pipe) == {0, 4, 8} and on("logger", "log_pipe", 4)
+          and comm.get((names["printer"], "ntfn", obj["log_pipe"]), 0) >= s["now"] / 0.12 * 0.8
+          and comm.get((obj["log_pipe"], "ntw", names["logger"]), 0) >= s["now"] / 0.24 * 0.8,
+          (kinds.get("job_slab"), kinds.get("log_pipe"), sorted(set(slab)), sorted(set(pipe)),
+           comm.get((names["printer"], "ntfn", obj.get("log_pipe")), 0), comm.get((obj.get("log_pipe"), "ntw", names["logger"]), 0)))
     texts = [t[3] for t in s["texts"]]
     tab = {r["name"]: r for r in s["table"]}
     check(f"{tag}: text, state machine, user values; statistics: busy-wait CPU time and stack use",
@@ -237,7 +253,7 @@ def threadx_verify(s, tag="threadx"):
           prio.get("high") == 122 and prio.get("low") == 118 and prio.get("tracer") == 96, prio)
     kinds = dict(zip(o["notifications"], o["ntfn_kinds"]))
     want = {"samples": "queue", "log_q": "queue", "bus_lock": "mutex", "done": "semaphore", "isr_sem": "semaphore",
-            "log_sem": "semaphore", "flags": "event group"}
+            "log_sem": "semaphore", "flags": "event group", "tick100": "timer", "blocks": "semaphore"}
     check(f"{tag}: objects found by the recorder, with ThreadX's names and their kinds", kinds == want, kinds)
     if kinds != want:
         return
@@ -282,6 +298,14 @@ def threadx_verify(s, tag="threadx"):
           and got[11] > 100
           and not any(k[1] == "ntw" and k[2] == names["low"] for k in comm),     # inheritance is no wake-up
           list(zip(flows, got)))
+    cbs = [h for h in s["holds"] if h[0] == obj["tick100"]]
+    check(f"{tag}: application timer tick100: an expiry every 100 ms, its callback in ThreadX's timer thread",
+          len(cbs) >= span / 0.1 * 0.6 and all(h[1] == names["System Timer Th"] for h in cbs)
+          and comm.get((names["System Timer Th"], "ntfn", obj["tick100"]), 0) >= len(cbs) - 1,
+          (len(cbs), cbs[:3]))
+    free = [x[2] for x in s["semcount"] if x[1] == obj["blocks"]]
+    check(f"{tag}: block pool 'blocks' as a count of free blocks: logger takes one (4 -> 3), printer gives it back",
+          free and set(free) == {3, 4} and free.count(3) >= span / 0.1 * 0.6, sorted(set(free)))
     isr = {x[0]: x for x in s["isr_stats"]}
     st = sorted(x[3] for x in s["isr"] if x[2] == 15)
     p99 = st[len(st) * 99 // 100] if st else 1      # (the first few ms: interrupts held off at start-up)

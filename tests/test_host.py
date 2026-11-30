@@ -223,39 +223,31 @@ check("model: FreeRTOS stream, queue fill level counted (send +, receive -)",
 check("model: event group bits are not counted as a fill level",
       all(x[1] != 1 for x in sf["semcount"]), sf["semcount"])
 
-# ---- live deltas: the 1 ms overlap is not sent twice
+# ---- live deltas: exactly what arrived since the last one
 print("=== live view deltas ===")
-gs = _gs
-full = {"events": [[0.1, "wake", 0, 1, 0, 0], [0.2, "wake", 0, 2, 0, 0]], "segments": [[0, 1, 0.0, 0.2]]}
-prev = gs.delta_tails(full)
-d1, prev = gs.dedupe_delta({"events": [[0.2, "wake", 0, 2, 0, 0], [0.2005, "wake", 0, 3, 0, 0]],
-                            "segments": [[0, 1, 0.0, 0.2], [0, 2, 0.2, 0.3]]}, prev)
-d2, prev = gs.dedupe_delta({"events": [[0.2005, "wake", 0, 3, 0, 0], [0.19, "irq", 1, 0, 0, 5], [0.4, "wake", 0, 1, 0, 0]]}, prev)
-d3, prev = gs.dedupe_delta({"events": [[0.4, "wake", 0, 1, 0, 0], [0.4, "wake", 0, 1, 0, 0]]}, prev)
-check("live deltas: two identical events, one already sent: the other still sent",
-      d3["events"] == [[0.4, "wake", 0, 1, 0, 0]], d3)
-check("live deltas: items of the overlap sent once, a late item (another CPU) still sent",
-      d1["events"] == [[0.2005, "wake", 0, 3, 0, 0]] and d1["segments"] == [[0, 2, 0.2, 0.3]]
-      and d2["events"] == [[0.19, "irq", 1, 0, 0, 5], [0.4, "wake", 0, 1, 0, 0]], (d1, d2))
-
-# live deltas read each list backwards from its end (not all 200,000 events every
-# 200 ms): the same items as a full scan, items a little out of order included
-import random                                               # noqa: E402
-from ghazni_scope.model import recent, DELTA_KEYS          # noqa: E402
-rnd, ok = random.Random(7), True
-for name, key in DELTA_KEYS.items():
-    seq, t = [], 0.0
-    for _ in range(3000):
-        t += rnd.random() * 0.002
-        tt = t - (rnd.random() * 0.3 if rnd.random() < 0.05 else 0)     # another CPU, a bit late
-        x = [tt] * 6
-        if name == "isr":
-            x[3] = 0.0
-        seq.append(x)
-    for cut in (-1e9, 1.0, t - 0.2, t - 0.001, t + 1):
-        if recent(seq, name, cut) != [x for x in seq if key(x) > cut]:
-            ok = False
-check("live deltas: reading a list backwards gives what a full scan gives (late items too)", ok)
+from ghazni_scope.model import Model as _M, Log as _Log   # noqa: E402
+lg = _Log(maxlen=5)
+for i in range(3):
+    lg.append(i)
+m0 = lg.added
+for i in range(3, 10):
+    lg.append(i)
+check("live deltas: a list counts what was appended; what came since a count, as much as is kept",
+      lg.new_since(m0) == [5, 6, 7, 8, 9] and lg.new_since(lg.added) == [] and lg.new_since(8) == [8, 9],
+      (lg.new_since(m0), lg.new_since(8)))
+dm = _M()
+full = dm.snapshot()
+dm.events.append((0.10, "wake", 0, 1, 0, 0))
+dm.events.append((0.20, "wake", 0, 2, 0, 0))
+d1 = dm.snapshot(after=full["_added"])
+dm.now = 0.3
+dm.events.append((0.15, "irq", 1, 0, 0, 5))      # the other CPU, late: older than what was sent
+dm.events.append((0.30, "wake", 0, 3, 0, 0))
+d2 = dm.snapshot(after=d1["_added"])
+d3 = dm.snapshot(after=d2["_added"])
+check("live deltas: each event sent once, a late one (another CPU, older than the last sent) too",
+      [e[0] for e in d1["events"]] == [0.10, 0.20] and [e[0] for e in d2["events"]] == [0.15, 0.30]
+      and d3["events"] == [], (d1["events"], d2["events"], d3["events"]))
 
 # ---- RTT through a GDB server: a fake server holding the target's memory;
 # the buffer wraps (write offset behind the read offset)
@@ -510,5 +502,66 @@ with tempfile.TemporaryDirectory() as tmp:
           gz == ("gzip", b"event: full", True), gz)
     check("long recording through the tool: opened in the page (/load, to disk), long; back to --replay's own file after",
           up.get("ok") and up.get("long") and info2.get("long") and back.get("ok") and info3.get("long"), (up, info2.get("long"), info3.get("long")))
+
+# ---- a damaged frame (a serial line has no checksum): an event of a CPU the
+# stream never announced: the frame is dropped and counted, nothing drawn from it
+print("=== damaged frames ===")
+dm2 = _M()
+dm2.frame({"kind": "hello", "hz": 1000, "ncpus": 2, "repeat": False, "os": "FreeRTOS",
+           "tasks": [{"id": 0, "name": "a", "prio": 1}]})
+dm2.frame({"kind": "events", "first": 0, "lost": 0, "events": [(1, 1, 0, 0xFE, 0, 2), (2, 1, 1, 0xFE, 0, 2)]})
+dm2.frame({"kind": "events", "first": 2, "lost": 0, "events": [(3, 1, 6, 0, 0xFE, 2), (4, 1, 0, 0, 0xFE, 2)]})   # CPU 6
+dm2.frame({"kind": "events", "first": 4, "lost": 0, "events": [(5, 1, 1, 0xFE, 0, 2)]})
+sd = dm2.snapshot()
+check("damaged frame: an event of a CPU not announced -> the frame dropped and counted, no gap after it",
+      sd["counters"]["damaged"] == 1 and sd["counters"]["gaps"] == 0 and sd["counters"]["events"] == 3
+      and all(x[0] in (0, 1) for x in sd["segments"] + sd["open"]), (sd["counters"], sd["open"]))
+
+# ---- other devices: --bind with a token (127.0.0.2 stands in for a LAN address)
+print("=== web view for other devices ===")
+import socket as _so, urllib.request as _ur, urllib.error as _ue, time as _tm    # noqa: E402
+_s = _so.socket(); _s.bind(("127.0.0.1", 0)); _port = _s.getsockname()[1]; _s.close()
+_env = dict(os.environ, PYTHONPATH=ROOT) if not os.environ.get("SCOPE_INSTALLED") else dict(os.environ)
+_tool = subprocess.Popen([sys.executable, "-m", "ghazni_scope", "--exec", "sleep 30", "--bind", "127.0.0.2",
+                          "--port", str(_port), "--token", "k3y", "--quiet"], env=_env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+
+
+class _NoRedirect(_ur.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def _get(path, cookie=None):
+    req = _ur.Request(f"http://127.0.0.2:{_port}{path}", headers={"Cookie": cookie} if cookie else {})
+    try:
+        r = _ur.build_opener(_NoRedirect).open(req, timeout=10)
+        return r.status, r.headers, r.read()
+    except _ue.HTTPError as e:
+        return e.code, e.headers, e.read()
+
+
+try:
+    for _ in range(100):
+        try:
+            _so.create_connection(("127.0.0.2", _port), timeout=1).close()
+            break
+        except OSError:
+            _tm.sleep(0.1)
+    no = _get("/"), _get("/snapshot"), _get("/?token=wrong")
+    yes = _get("/?token=k3y")
+    cookie = (yes[1].get("Set-Cookie") or "").split(";")[0]
+    page, snap, bad = _get("/", cookie), _get("/snapshot", cookie), _get("/snapshot", "gzscope=nope")
+finally:
+    _tool.kill()
+    _out = _tool.communicate()[1]
+check("other devices: nothing without the token (page, data, a wrong token: 403)",
+      [x[0] for x in no] == [403, 403, 403] and bad[0] == 403, [x[0] for x in no] + [bad[0]])
+check("other devices: the token in the address once -> a cookie, sent to the plain address; then all works",
+      yes[0] == 303 and yes[1].get("Location") == "/" and cookie == "gzscope=k3y"
+      and page[0] == 200 and b"Ghazni Scope" in page[2] and snap[0] == 200 and b'"tasks"' in snap[2],
+      (yes[0], yes[1].get("Location"), cookie, page[0], snap[0]))
+check("other devices: the tool prints the address with its token",
+      f"http://127.0.0.2:{_port}/?token=k3y" in _out, _out[-300:])
 
 sys.exit(1 if fails else 0)

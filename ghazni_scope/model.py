@@ -22,32 +22,33 @@ EVENTS_KEPT = 200000
 
 KEEP_S = 120.0          # history kept for late browsers and export
 EVENTS_SENT = 60000     # raw events in one snapshot (the browser keeps its own history)
-# the time each kind of item is filed under (when it ended: lists are appended to
-# in that order, give or take a little between CPUs). A live delta reads a list
-# backwards from its end and stops this far before the cut, instead of going
-# through all of it (200,000 events) every 200 ms with the lock held
-DELTA_KEYS = {
-    "segments": lambda x: x[3], "ready": lambda x: x[2], "marks": lambda x: x[0],
-    "events": lambda x: x[0], "instances": lambda x: x[2], "users": lambda x: x[0],
-    "texts": lambda x: x[0], "states": lambda x: x[0], "heap": lambda x: x[0],
-    "isr": lambda x: x[0] + x[3], "prios": lambda x: x[0], "blocked": lambda x: x[2],
-    "holds": lambda x: x[3], "serves": lambda x: x[4], "semcount": lambda x: x[0],
-    "load": lambda x: x[0],
-}
-ORDER_SLACK_S = 1.0
+# the lists a live view receives piece by piece. Each counts what was ever
+# appended to it, so a delta is exactly what came since the last one, whatever
+# its time: an event of the other CPU that arrives late is sent too (a cut by
+# time would miss it), and nothing is sent twice
+DELTA_LISTS = ("segments", "ready", "marks", "events", "instances", "users", "texts", "states", "heap",
+               "isr", "prios", "blocked", "holds", "serves", "semcount", "load")
 
 
-def recent(seq, name, cut):
-    """The items of a time-ordered list filed after `cut`, in their order."""
-    key, out = DELTA_KEYS[name], []
-    for x in reversed(seq):
-        k = key(x)
-        if k > cut:
-            out.append(x)
-        elif k < cut - ORDER_SLACK_S:
-            break
-    out.reverse()
-    return out
+class Log(collections.deque):
+    """A deque that counts appends (the oldest still fall off the left)."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.added = 0
+
+    def append(self, x):
+        self.added += 1
+        super().append(x)
+
+    def new_since(self, mark):
+        """What was appended after the count `mark`, in order (at most what is kept)."""
+        n = min(self.added - mark, len(self))
+        if n <= 0:
+            return []
+        out = [self[-i] for i in range(1, n + 1)]       # from the right end: O(n)
+        out.reverse()
+        return out
 
 
 # what each trigger measures (English; the page shows its own language from the kind)
@@ -100,9 +101,9 @@ class Model:
         self.now = 0.0                  # latest event time (s)
         self.running = {}               # cpu -> (task, start)
         self.ready_since = {}           # task -> time it became ready
-        self.segments = collections.deque()     # (cpu, task, s, e)
-        self.ready = collections.deque()        # (task, s, e)
-        self.marks = collections.deque()        # (t, kind, cpu, task, arg)
+        self.segments = Log()     # (cpu, task, s, e)
+        self.ready = Log()        # (task, s, e)
+        self.marks = Log()        # (t, kind, cpu, task, arg)
         self.console = collections.deque(maxlen=500)   # (line number, text)
         self.console_n = 0
         self.events_total = 0
@@ -110,8 +111,9 @@ class Model:
         self.frames = 0
         self.seq_next = None
         self.gaps = 0
+        self.damaged = 0                                     # event frames dropped: not possible as sent
         self.stats = {}                 # id -> latest stats dict
-        self.load = collections.deque(maxlen=1200)   # (t, {id: percent}) every 100 ms
+        self.load = Log(maxlen=1200)   # (t, {id: percent}) every 100 ms
         self._prev_stats = None
         self.per_task = collections.defaultdict(lambda: {
             "runs": 0, "run_s": 0.0, "max_run_s": 0.0, "max_lat_s": 0.0,
@@ -120,35 +122,35 @@ class Model:
         self.rate = collections.deque(maxlen=50)     # (t, switches, irqs) per stats tick
         self._sw = self._irq = 0
         self.objects = {"endpoints": [], "notifications": []}
-        self.events = collections.deque(maxlen=EVENTS_KEPT)  # (t, kind, cpu, a, b, arg)
+        self.events = Log(maxlen=EVENTS_KEPT)  # (t, kind, cpu, a, b, arg)
         self.inst_open = {}             # task -> [start, exec_s, cpu of last run start]
-        self.instances = collections.deque(maxlen=50000)     # (task, start, end, exec, resp)
+        self.instances = Log(maxlen=50000)     # (task, start, end, exec, resp)
         self.inst_stats = {}            # task -> [n, exec sum, min, max, resp sum, min, max]
         self.comm = collections.Counter()   # (src, kind, dst) -> count
-        self.users = collections.deque(maxlen=20000)         # (t, task, channel, value)
-        self.texts = collections.deque(maxlen=20000)         # (t, task, channel, text)
-        self.states = collections.deque(maxlen=20000)        # (t, task, machine, state)
-        self.heap = collections.deque(maxlen=50000)          # (t, task, op, size, addr, used after)
+        self.users = Log(maxlen=20000)         # (t, task, channel, value)
+        self.texts = Log(maxlen=20000)         # (t, task, channel, text)
+        self.states = Log(maxlen=20000)        # (t, task, machine, state)
+        self.heap = Log(maxlen=50000)          # (t, task, op, size, addr, used after)
         self.heap_used = collections.Counter()               # task -> bytes now
         self.heap_peak = collections.Counter()
         self.heap_live = {}                                  # addr -> (t, size, task that allocated it)
         self.heap_warn = collections.deque(maxlen=200)       # (t, kind, task, addr, size)
-        self.isr = collections.deque(maxlen=50000)           # (start, cpu, irq id, duration): v3
+        self.isr = Log(maxlen=50000)           # (start, cpu, irq id, duration): v3
         self.isr_stats = {}                                  # irq id -> [n, sum, max]
         self._irq_open = {}                                  # cpu -> (start, irq id)
-        self.prios = collections.deque(maxlen=20000)         # (t, task, new prio, old prio): v3
+        self.prios = Log(maxlen=20000)         # (t, task, new prio, old prio): v3
         # 0.20: what tasks wait on, who holds which mutex, who serves whom, semaphore counts
-        self.blocked = collections.deque(maxlen=100000)      # (task, start, end, state, kind, object)
+        self.blocked = Log(maxlen=100000)      # (task, start, end, state, kind, object)
         self._block_open = {}                                # task -> (start, state, kind, object)
-        self.holds = collections.deque(maxlen=50000)         # (ntfn, holder, start, end)
+        self.holds = Log(maxlen=50000)         # (ntfn, holder, start, end)
         self._hold_open = {}                                 # ntfn -> (holder, start)
         # FreeRTOS software timers: a callback is a "hold" of the timer by the timer
         # task, from its expiry to the task's next expiry or block
         self._tmr_task = {}                                  # task -> timer whose callback runs
         self._last_ev = {}                                   # cpu -> its last event
-        self.serves = collections.deque(maxlen=50000)        # (endpoint, server, client, start, end)
+        self.serves = Log(maxlen=50000)        # (endpoint, server, client, start, end)
         self._serve_open = {}                                # server -> (endpoint, client, start)
-        self.semcount = collections.deque(maxlen=50000)      # (t, ntfn, count after)
+        self.semcount = Log(maxlen=50000)      # (t, ntfn, count after)
         self.triggers = []                                   # parse_trigger() dicts + id, hits
         self.trig_hits = collections.deque(maxlen=1000)      # (t, trigger id, what happened)
         self._trig_id = 0
@@ -189,6 +191,16 @@ class Model:
                 if self.seq_next is not None and f["first"] != self.seq_next and f["first"] > self.seq_next:
                     self.gaps += 1
                 self.lost_total += f["lost"]
+                # a frame cut or mixed with other bytes on the way (a serial line has no
+                # checksum) can still decode: an event of a CPU beyond those the stream
+                # announced (and beyond CPU 1: Ghazni on the second core of two says
+                # one CPU), or of no known type, says so. The whole frame is dropped
+                top = max(self.ncpus, 2)
+                if any(ev[2] >= top or ev[1] not in TEV for ev in f["events"]):
+                    self.damaged += 1
+                    self.seq_next = f["first"] + len(f["events"])
+                    self.version += 1
+                    return
                 for ev in f["events"]:
                     self._event(*ev)
                 self.seq_next = f["first"] + len(f["events"])
@@ -242,7 +254,7 @@ class Model:
         self.scope_us, self.scope_pct, self._scope_prev = 0, 0.0, None
         self._prev_stats = None
         self.seq_next = None
-        self.events_total = self.lost_total = self.gaps = 0
+        self.events_total = self.lost_total = self.gaps = self.damaged = 0
 
     def _t(self, tick):
         if self.t0 is None:
@@ -595,17 +607,20 @@ class Model:
         with self.lock:
             return [l for k, l in self.console if k > n], self.console_n
 
-    def snapshot(self, since=None):
-        """Everything (since=None) or only what ended after `since` seconds."""
+    def snapshot(self, after=None):
+        """Everything (after=None), or only what was appended after the counts
+        `after` (the "_added" of the last snapshot). "_added": the counts now."""
         with self.lock:
-            cut = -1e9 if since is None else since
-            segs = recent(self.segments, "segments", cut)
+            new = (lambda name: list(getattr(self, name))) if after is None else \
+                (lambda name: getattr(self, name).new_since(after.get(name, 0)))
+            added = {k: getattr(self, k).added for k in DELTA_LISTS}
+            segs = new("segments")
             # still running: open segments up to now
             open_segs = [(cpu, task, s, self.now) for cpu, (task, s) in self.running.items()]
-            rdy = recent(self.ready, "ready", cut)
+            rdy = new("ready")
             open_rdy = [(task, s, self.now) for task, s in self.ready_since.items()]
-            marks = recent(self.marks, "marks", cut)
-            loads = [(t, l) for t, l in recent(self.load, "load", cut)]
+            marks = new("marks")
+            loads = new("load")
             table = []
             for tid, info in sorted(self.tasks.items()):
                 p = self.per_task.get(tid)
@@ -637,37 +652,37 @@ class Model:
                 "console": [l for _, l in list(self.console)[-200:]],
                 "console_n": self.console_n,
                 "counters": {"events": self.events_total, "lost": self.lost_total,
-                             "gaps": self.gaps, "frames": self.frames,
+                             "gaps": self.gaps, "damaged": self.damaged, "frames": self.frames,
                              "udp_rejected": getattr(self, "udp_rejected", 0),
                              "switch_per_s": round(rate[1]), "irq_per_s": round(rate[2])},
                 "connected": self.connected, "streaming": self.streaming,
                 "objects": self.objects,
-                "events": list(self.events)[-EVENTS_SENT:] if since is None
-                else recent(self.events, "events", cut)[-EVENTS_SENT:],
-                "instances": recent(self.instances, "instances", cut)[-20000:],
+                "events": new("events")[-EVENTS_SENT:],
+                "instances": new("instances")[-20000:],
                 "comm": [[s, k, d, n] for (s, k, d), n in self.comm.items()],
-                "users": recent(self.users, "users", cut),
-                "texts": recent(self.texts, "texts", cut),
-                "states": recent(self.states, "states", cut),
-                "heap": recent(self.heap, "heap", cut)[-20000:],
+                "users": new("users"),
+                "texts": new("texts"),
+                "states": new("states"),
+                "heap": new("heap")[-20000:],
                 "heap_now": {str(k): [v, self.heap_peak[k]] for k, v in self.heap_used.items()},
                 "heap_live": [[v[2], a, v[0], v[1]] for a, v in list(self.heap_live.items())[-500:]],
                 "heap_warn": list(self.heap_warn),
-                "isr": recent(self.isr, "isr", cut)[-20000:],
+                "isr": new("isr")[-20000:],
                 "isr_stats": [[k, v[0], round(v[1], 9), round(v[2], 9)] for k, v in sorted(self.isr_stats.items())],
-                "prios": recent(self.prios, "prios", cut),
-                "blocked": recent(self.blocked, "blocked", cut)[-40000:],
+                "prios": new("prios"),
+                "blocked": new("blocked")[-40000:],
                 "open_blocked": [[k, v[0], self.now, v[1], v[2], v[3]] for k, v in self._block_open.items()],
-                "holds": recent(self.holds, "holds", cut),
+                "holds": new("holds"),
                 "open_holds": [[k, v[0], v[1], self.now] for k, v in self._hold_open.items()],
-                "serves": recent(self.serves, "serves", cut)[-20000:],
+                "serves": new("serves")[-20000:],
                 "open_serves": [[v[0], k, v[1], v[2], self.now] for k, v in self._serve_open.items()],
-                "semcount": recent(self.semcount, "semcount", cut),
+                "semcount": new("semcount"),
                 "triggers": [{"id": x["id"], "text": x["text"], "hits": x["hits"], "first": x.get("first")} for x in self.triggers],
                 "trig_hits": list(self.trig_hits)[-200:],
                 "scope": {"us": self.scope_us, "pct": round(self.scope_pct, 1),
                           "avg_pct": round(self.scope_us / 1e4 / self.uptime, 2) if self.uptime else 0},
                 "deps": [[s, d, k, v[0], round(v[1], 6), round(v[2], 6)] for (s, d, k), v in self.deps.items()],
+                "_added": added,
             }
 
     def _inst_row(self, tid):

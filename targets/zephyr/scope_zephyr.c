@@ -192,10 +192,12 @@ static uint8_t oid(const void *p, int kind)
 		if (objs[i].p == p)
 			id = i;
 	if (id == SCOPE_NONE && nobjs < MAX_O) {
-		static const char *const pre[] = { "ev", "mtx", "sem", "q", "evt" };
+		/* by kind; a memory slab is a count (as a semaphore), a pipe holds
+		   bytes (as a stream buffer) */
+		static const char *const pre[] = { "ev", "mtx", "sem", "q", "evt", "tmr", "pipe", "mb", "slab" };
 		objs[nobjs].p = p;
-		objs[nobjs].kind = (uint8_t)kind;
-		snprintk(objs[nobjs].name, sizeof objs[nobjs].name, "%s%u", pre[kind <= 4 ? kind : 0], nobjs);
+		objs[nobjs].kind = (uint8_t)(kind == SCOPE_Z_SLAB ? SCOPE_OBJ_SEMAPHORE : kind);
+		snprintk(objs[nobjs].name, sizeof objs[nobjs].name, "%s%u", pre[kind <= 8 ? kind : 0], nobjs);
 		id = nobjs++;
 		objs_dirty = 1;
 	}
@@ -223,7 +225,7 @@ static uint8_t obj(const void *p, int kind)
 {
 	uint8_t i = oid(p, kind);
 	if (i != SCOPE_NONE && objs[i].kind == 0xFF) {
-		objs[i].kind = (uint8_t)kind;
+		objs[i].kind = (uint8_t)(kind == SCOPE_Z_SLAB ? SCOPE_OBJ_SEMAPHORE : kind);
 		objs_dirty = 1;
 	}
 	return i;
@@ -242,6 +244,13 @@ void scope_z_block(const void *o, int kind, int state)
 	pending[c].state = (uint8_t)state;
 	pending[c].kind = id == SCOPE_NONE ? SCOPE_BLK_NONE : SCOPE_BLK_OBJECT;
 	pending[c].obj = id == SCOPE_NONE ? 0 : id;
+}
+
+void scope_z_unblock(void)
+{
+	uint8_t c = CPU();
+	if (pending[c].task == me())
+		pending[c].task = SCOPE_NONE;
 }
 
 void scope_z_signal(const void *o, int kind, unsigned after)
@@ -322,21 +331,72 @@ static void heap_ev(int op, void *addr, size_t size)
 	k_spin_unlock(&lock, key);
 }
 
-static size_t block_size(struct k_heap *heap, void *start)
+/* heaps (include/tracing_user.h): the system heap from its own hooks (sys),
+   others from the k_heap ones. The system heap: weak, as it exists only with
+   CONFIG_HEAP_MEM_POOL_SIZE > 0 */
+extern struct k_heap _system_heap __attribute__((weak));
+static void *last_alloc[CONFIG_MP_MAX_NUM_CPUS];   /* one call inside another: once */
+
+void scope_z_heap_alloc(struct k_heap *heap, void *ret, size_t bytes, int sys)
 {
-	size_t n = sys_heap_usable_size(&heap->heap, start);
-	return n > sizeof(void *) ? n - sizeof(void *) : 0;
+	if (!ret || (!sys && heap == &_system_heap))
+		return;
+	unsigned int c = CPU();
+	if (last_alloc[c] == ret)
+		return;
+	last_alloc[c] = ret;
+	heap_ev(HEAP_ALLOC, ret, bytes);
 }
 
-void scope_z_malloc(struct k_heap *heap, void *ret)
+void scope_z_heap_free(struct k_heap *heap, void *mem, int sys)
 {
-	if (ret)
-		heap_ev(HEAP_ALLOC, ret, block_size(heap, (char *)ret - sizeof(void *)));
+	if (!mem || (!sys && heap == &_system_heap))
+		return;
+	unsigned int c = CPU();
+	if (last_alloc[c] == mem)
+		last_alloc[c] = 0;              /* the same block may come back */
+	heap_ev(HEAP_FREE, mem, 0);         /* the size: the viewer has it from the allocation */
 }
 
-void scope_z_free(struct k_heap *heap, void *heap_ref)
+void scope_z_heap_realloc(struct k_heap *heap, void *ptr, size_t bytes, void *ret)
 {
-	heap_ev(HEAP_FREE, (char *)heap_ref + sizeof(void *), block_size(heap, heap_ref));
+	if (!ret || heap == &_system_heap)
+		return;                         /* failed: the old block stays (k_realloc: not recorded) */
+	scope_z_heap_free(heap, ptr, 0);
+	scope_z_heap_alloc(heap, ret, bytes, 0);
+}
+
+/* k_mem_slab: a count of free blocks */
+void scope_z_slab(struct k_mem_slab *slab, int is_free)
+{
+	uint8_t id = obj(slab, SCOPE_Z_SLAB);
+	if (id == SCOPE_NONE)
+		return;
+	irq_mark();
+	put(is_free ? TEV_SIGNAL : TEV_TAKE, me(), id, slab->info.num_blocks - slab->info.num_used);
+}
+
+/* k_pipe: the bytes in it (as a stream buffer). Counted here, bytes written
+   minus bytes read: a writer copies straight into a waiting reader's buffer,
+   which the pipe's own count never sees */
+void scope_z_pipe(struct k_pipe *pipe, int is_put, size_t n)
+{
+	uint8_t id = obj(pipe, SCOPE_OBJ_STREAM);
+	if (id == SCOPE_NONE)
+		return;
+	if (is_put)
+		objs[id].count += (uint16_t)n;
+	else
+		objs[id].count = objs[id].count > n ? (uint16_t)(objs[id].count - n) : 0;
+	irq_mark();
+	put(is_put ? TEV_SIGNAL : TEV_TAKE, me(), id, objs[id].count);
+}
+
+void scope_z_pipe_unput(struct k_pipe *pipe, size_t n)
+{
+	uint8_t id = n ? obj(pipe, SCOPE_OBJ_STREAM) : SCOPE_NONE;
+	if (id != SCOPE_NONE)
+		objs[id].count = objs[id].count > n ? (uint16_t)(objs[id].count - n) : 0;
 }
 
 /* ---- the scheduler's hooks (CONFIG_TRACING_USER) */
